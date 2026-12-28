@@ -9,36 +9,108 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-glow" aria-hidden="true"></div>
+
   <div class="app">
     <header class="topbar">
       <div class="brand">
-        <span class="brand-dot" aria-hidden="true"></span>
-        <h1>ELORA</h1>
+        <div class="emblem" aria-hidden="true">
+          <span class="emblem-ring"></span>
+          <span class="emblem-core"></span>
+        </div>
+        <div class="brand-text">
+          <h1>ELORA</h1>
+          <span class="brand-sub">NEURAL DECK · V2</span>
+        </div>
       </div>
-      <div id="status-pill" class="status-pill" role="status" aria-live="polite">Connecting…</div>
+
+      <div id="status-pill" class="status-pill" role="status" aria-live="polite">LINKING CORE…</div>
+
       <div class="controls">
-        <label class="control-label" for="lane-select">Lane</label>
-        <select id="lane-select" name="lane">
+        <nav class="lane-tabs" id="lane-tabs" aria-label="Model lane">
+          <button type="button" class="lane-tab is-active" data-lane="fast">FAST</button>
+          <button type="button" class="lane-tab" data-lane="coding">CODE</button>
+          <button type="button" class="lane-tab" data-lane="reasoning">LOGIC</button>
+          <button type="button" class="lane-tab" data-lane="vision">VISION</button>
+        </nav>
+
+        <label class="sr-only" for="lane-select">Lane</label>
+        <select id="lane-select" name="lane" class="sr-only">
           <option value="fast">fast</option>
           <option value="coding">coding</option>
           <option value="reasoning">reasoning</option>
           <option value="vision">vision</option>
         </select>
-        <label class="checkbox-label" for="no-memory">
+
+        <label class="toggle-chip" for="no-memory" title="Skip recalled profile and chat history">
           <input type="checkbox" id="no-memory">
-          <span>No-memory</span>
+          <span class="toggle-dot" aria-hidden="true"></span>
+          <span>STEALTH</span>
         </label>
-        <button type="button" id="new-chat-btn" class="btn">New Chat</button>
-        <button type="button" id="stop-server-btn" class="btn btn-danger">Stop Server</button>
+
+        <button type="button" id="new-chat-btn" class="btn btn-ghost">RESET</button>
+        <button type="button" id="stop-server-btn" class="btn btn-danger">HALT</button>
       </div>
     </header>
 
-    <main id="messages" class="messages" aria-live="polite"></main>
+    <main class="stage">
+      <section id="hero" class="hero" aria-label="ELORA standby">
+        <div class="sigil" aria-hidden="true">
+          <div class="sigil-outer"></div>
+          <div class="sigil-mid"></div>
+          <div class="sigil-inner"></div>
+          <div class="sigil-core"></div>
+        </div>
+        <p class="hero-kicker">ONLINE · LOOPBACK SECURED</p>
+        <h2 class="hero-title">Ready when you are, Master.</h2>
+        <p class="hero-sub">Pick a lane, drop a thought, or summon a quick run below.</p>
+        <div class="quick-grid">
+          <button type="button" class="quick-card" data-prompt="Hey ELORA, introduce yourself in two playful lines and confirm which model you're running on." data-lane="fast">
+            <span class="quick-tag">01 · WAKE</span>
+            <span class="quick-label">Say hello &amp; check live lane</span>
+          </button>
+          <button type="button" class="quick-card" data-prompt="Give me 3 sharp, low-RAM weekend project ideas we could actually build for $0 on this PC." data-lane="reasoning">
+            <span class="quick-tag">02 · SPARK</span>
+            <span class="quick-label">Brainstorm 3 $0 builds</span>
+          </button>
+          <button type="button" class="quick-card" data-prompt="Write a clean 10-line Python function that formats elapsed milliseconds as human-readable text." data-lane="coding">
+            <span class="quick-tag">03 · FORGE</span>
+            <span class="quick-label">Test the coding lane</span>
+          </button>
+        </div>
+      </section>
+
+      <div id="messages" class="messages" aria-live="polite"></div>
+
+      <div id="thinking" class="thinking is-hidden" aria-live="polite">
+        <span class="thinking-label">ELORA</span>
+        <span class="thinking-dots" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </span>
+        <span class="thinking-meta">routing neural lane…</span>
+      </div>
+    </main>
 
     <form id="chat-form" class="composer" autocomplete="off">
-      <textarea id="prompt-input" rows="2" placeholder="Ask ELORA anything… (Enter to send, Shift+Enter for newline)" required></textarea>
-      <button type="submit" id="send-btn" class="btn btn-primary">Send</button>
+      <div class="composer-shell">
+        <span class="composer-chevron" aria-hidden="true">&gt;</span>
+        <textarea id="prompt-input" rows="1" placeholder="Transmit command or chat…  (Enter send · Shift+Enter newline · / focus)" required></textarea>
+      </div>
+      <button type="submit" id="send-btn" class="btn btn-primary">
+        <span>SEND</span>
+        <span class="btn-arrow" aria-hidden="true">▸</span>
+      </button>
     </form>
+
+    <footer class="hud-footer">
+      <span id="telemetry-lane">LANE: FAST</span>
+      <span class="hud-sep" aria-hidden="true">·</span>
+      <span id="telemetry-memory">MEM: ON</span>
+      <span class="hud-sep" aria-hidden="true">·</span>
+      <span id="telemetry-model">ROUTE: STANDBY</span>
+      <span class="hud-right">LOCALHOST · STRICT CSP · $0</span>
+    </footer>
   </div>
 </body>
 </html>

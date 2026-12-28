@@ -6,13 +6,27 @@
 
   const statusPill = document.getElementById("status-pill");
   const laneSelect = document.getElementById("lane-select");
+  const laneTabs = Array.from(document.querySelectorAll(".lane-tab"));
   const noMemoryBox = document.getElementById("no-memory");
   const newChatBtn = document.getElementById("new-chat-btn");
   const stopServerBtn = document.getElementById("stop-server-btn");
+  const heroEl = document.getElementById("hero");
   const messagesEl = document.getElementById("messages");
+  const thinkingEl = document.getElementById("thinking");
   const form = document.getElementById("chat-form");
   const input = document.getElementById("prompt-input");
   const sendBtn = document.getElementById("send-btn");
+  const quickCards = Array.from(document.querySelectorAll(".quick-card"));
+  const telemetryLane = document.getElementById("telemetry-lane");
+  const telemetryMemory = document.getElementById("telemetry-memory");
+  const telemetryModel = document.getElementById("telemetry-model");
+
+  const LANE_LABELS = {
+    fast: "FAST",
+    coding: "CODE",
+    reasoning: "LOGIC",
+    vision: "VISION",
+  };
 
   let sessionId = "";
   let busy = false;
@@ -41,6 +55,42 @@
     }
   }
 
+  function syncHeroVisibility() {
+    if (!heroEl) {
+      return;
+    }
+    if (messagesEl.children.length > 0) {
+      heroEl.classList.add("is-hidden");
+    } else {
+      heroEl.classList.remove("is-hidden");
+    }
+  }
+
+  function syncLaneUI(laneName) {
+    if (laneSelect.value !== laneName) {
+      laneSelect.value = laneName;
+    }
+    for (const tab of laneTabs) {
+      const active = tab.dataset.lane === laneName;
+      tab.classList.toggle("is-active", active);
+      tab.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+    if (telemetryLane) {
+      telemetryLane.textContent = `LANE: ${LANE_LABELS[laneName] || laneName.toUpperCase()}`;
+    }
+  }
+
+  function syncMemoryUI() {
+    if (telemetryMemory) {
+      telemetryMemory.textContent = noMemoryBox.checked ? "MEM: STEALTH" : "MEM: ON";
+    }
+  }
+
+  function autoResizeInput() {
+    input.style.height = "auto";
+    input.style.height = `${Math.min(input.scrollHeight, 140)}px`;
+  }
+
   function appendMessage(role, text, meta) {
     const card = document.createElement("div");
     card.className = `msg msg-${role}`;
@@ -54,6 +104,7 @@
     bodyEl.textContent = text;
     card.appendChild(bodyEl);
     messagesEl.appendChild(card);
+    syncHeroVisibility();
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
@@ -61,6 +112,12 @@
     input.disabled = disabled;
     sendBtn.disabled = disabled;
     laneSelect.disabled = disabled;
+    for (const tab of laneTabs) {
+      tab.disabled = disabled;
+    }
+    for (const card of quickCards) {
+      card.disabled = disabled;
+    }
     noMemoryBox.disabled = disabled;
     newChatBtn.disabled = disabled;
     stopServerBtn.disabled = disabled || stopped;
@@ -73,12 +130,12 @@
         headers: apiHeaders(false),
       });
       if (!resp.ok) {
-        setStatus(`status error (${resp.status})`, "error");
+        setStatus(`STATUS ERROR (${resp.status})`, "error");
         return;
       }
       const data = await resp.json();
       if (!data.ok) {
-        setStatus("status unavailable", "error");
+        setStatus("STATUS UNAVAILABLE", "error");
         return;
       }
       const laneNames = Object.keys(data.lanes || {});
@@ -93,16 +150,27 @@
           opt.textContent = name;
           laneSelect.appendChild(opt);
         }
-        if (laneNames.includes(previous)) {
-          laneSelect.value = previous;
+        const chosen = laneNames.includes(previous) ? previous : laneNames[0];
+        syncLaneUI(chosen);
+      }
+      let enabledCount = 0;
+      for (const targets of Object.values(data.lanes || {})) {
+        if (Array.isArray(targets)) {
+          enabledCount += targets.filter((t) => t && t.enabled).length;
         }
       }
+      const modeTag = enabledCount > 0 ? `${enabledCount} live` : "0 live";
       setStatus(
-        `ready · ${laneNames.length} lanes · cooldowns:${data.cooldowns} · sessions:${data.active_sessions}`,
-        "ok"
+        `READY · ${modeTag} · cd:${data.cooldowns} · sess:${data.active_sessions}`,
+        enabledCount > 0 ? "ok" : "failover"
       );
+      if (telemetryModel && enabledCount === 0) {
+        telemetryModel.textContent = "ROUTE: NO ENABLED LANES";
+      } else if (telemetryModel && messagesEl.children.length === 0) {
+        telemetryModel.textContent = "ROUTE: STANDBY";
+      }
     } catch (_err) {
-      setStatus("offline", "error");
+      setStatus("CORE OFFLINE", "error");
     }
   }
 
@@ -112,8 +180,11 @@
     }
     busy = true;
     sendBtn.disabled = true;
-    appendMessage("user", text, noMemoryBox.checked ? "you (no-memory)" : "you");
-    setStatus("thinking…", "");
+    if (thinkingEl) {
+      thinkingEl.classList.remove("is-hidden");
+    }
+    appendMessage("user", text, noMemoryBox.checked ? "MASTER · STEALTH" : "MASTER");
+    setStatus("ROUTING…", "");
 
     try {
       const payload = {
@@ -140,27 +211,72 @@
       const provider = data.provider || "none";
       const model = data.model || "none";
       const latency = typeof data.latency_ms === "number" ? `${data.latency_ms}ms` : "-";
-      const failoverText = failoverCount > 0 ? `failover:${failoverCount}` : "failover:0";
+      const failoverText = failoverCount > 0 ? `failover:${failoverCount}` : "direct";
       const pillText = `${provider} · ${model} · ${latency} · ${failoverText}`;
 
       if (data.ok) {
         setStatus(pillText, failoverCount > 0 ? "failover" : "ok");
-        appendMessage("assistant", data.text || "", pillText);
+        if (telemetryModel) {
+          telemetryModel.textContent = `ROUTE: ${provider.toUpperCase()} (${latency})`;
+        }
+        appendMessage("assistant", data.text || "", `ELORA · ${pillText}`);
       } else {
         const err = data.error_code || data.outcome || `http_${resp.status}`;
         setStatus(`${pillText} · ${err}`, "error");
+        if (telemetryModel) {
+          telemetryModel.textContent = `ROUTE: ${err.toUpperCase()}`;
+        }
         appendMessage("system", `Request failed: ${err}`, pillText);
       }
     } catch (_err) {
-      setStatus("request failed", "error");
+      setStatus("LINK FAILED", "error");
       appendMessage("system", "Network error communicating with ELORA server.", "");
     } finally {
       busy = false;
+      if (thinkingEl) {
+        thinkingEl.classList.add("is-hidden");
+      }
       if (!stopped) {
         sendBtn.disabled = false;
         input.focus();
       }
     }
+  }
+
+  for (const tab of laneTabs) {
+    tab.addEventListener("click", () => {
+      if (busy || stopped) {
+        return;
+      }
+      const lane = tab.dataset.lane;
+      if (lane) {
+        syncLaneUI(lane);
+      }
+    });
+  }
+
+  laneSelect.addEventListener("change", () => {
+    syncLaneUI(laneSelect.value);
+  });
+
+  noMemoryBox.addEventListener("change", () => {
+    syncMemoryUI();
+  });
+
+  for (const card of quickCards) {
+    card.addEventListener("click", () => {
+      if (busy || stopped) {
+        return;
+      }
+      const targetLane = card.dataset.lane;
+      const prompt = card.dataset.prompt;
+      if (targetLane) {
+        syncLaneUI(targetLane);
+      }
+      if (prompt) {
+        sendMessage(prompt);
+      }
+    });
   }
 
   form.addEventListener("submit", (event) => {
@@ -170,13 +286,23 @@
       return;
     }
     input.value = "";
+    autoResizeInput();
     sendMessage(text);
   });
+
+  input.addEventListener("input", autoResizeInput);
 
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       form.requestSubmit();
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "/" && document.activeElement !== input && !stopped) {
+      event.preventDefault();
+      input.focus();
     }
   });
 
@@ -188,8 +314,9 @@
     while (messagesEl.firstChild) {
       messagesEl.removeChild(messagesEl.firstChild);
     }
-    appendMessage("system", "Started a new chat session.", "");
+    syncHeroVisibility();
     refreshStatus();
+    input.focus();
   });
 
   stopServerBtn.addEventListener("click", async () => {
@@ -198,19 +325,22 @@
     }
     stopped = true;
     setControlsDisabled(true);
-    setStatus("stopping…", "error");
+    setStatus("HALTING…", "error");
     try {
       await fetch("/api/shutdown", {
         method: "POST",
         headers: apiHeaders(true),
         body: "{}",
       });
-      setStatus("server stopped", "error");
-      appendMessage("system", "ELORA server has been stopped.", "");
+      setStatus("CORE HALTED", "error");
+      appendMessage("system", "ELORA server has been stopped cleanly.", "");
     } catch (_err) {
-      setStatus("server stopped", "error");
+      setStatus("CORE HALTED", "error");
     }
   });
 
+  syncLaneUI(laneSelect.value || "fast");
+  syncMemoryUI();
+  syncHeroVisibility();
   refreshStatus();
 })();
