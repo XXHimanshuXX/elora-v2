@@ -307,6 +307,8 @@ class Router:
         lane: str,
         request_policy: RequestPolicy,
         tools: list[dict] | None = None,
+        preferred_target: str | None = None,
+        pin_target: bool = False,
     ) -> list[LaneTarget]:
         targets = self.lanes.get(lane, [])
         need_tools = bool(tools)
@@ -322,7 +324,11 @@ class Router:
                 continue
             if self.breaker.is_open(t.target_id):
                 continue
+            if pin_target and preferred_target and t.target_id != preferred_target:
+                continue
             out.append(t)
+        if preferred_target and not pin_target:
+            out.sort(key=lambda t: 0 if t.target_id == preferred_target else 1)
         return out
 
     def ask(
@@ -334,6 +340,8 @@ class Router:
         max_tokens: int | None = None,
         timeout_s: float | None = None,
         deadline_s: float | None = None,
+        preferred_target: str | None = None,
+        pin_target: bool = False,
     ) -> RouterResult:
         """Send one chat request with best-effort deadline and failover across approved targets."""
         req_id = uuid.uuid4().hex[:12]
@@ -345,7 +353,13 @@ class Router:
             self.policy.lane_max_tokens.get(lane, 1024) if max_tokens is None else int(max_tokens)
         )
 
-        candidates = self.eligible_targets(lane, request_policy, tools=tools)
+        candidates = self.eligible_targets(
+            lane,
+            request_policy,
+            tools=tools,
+            preferred_target=preferred_target,
+            pin_target=pin_target,
+        )
         fallback_from: list[str] = []
         attempts = 0
         last_outcome = "no_target"

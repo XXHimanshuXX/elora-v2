@@ -18,7 +18,7 @@ from elora.router import RequestPolicy, Router
 
 EXPECTED_CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-    "img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    "img-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -550,6 +550,21 @@ class TestHardenedServer(unittest.TestCase):
             self.assertNotIn("secret-db-password-XYZ", raw)
             self.assertNotIn("Traceback", raw)
             self.assertEqual(json.loads(raw), {"ok": False, "error_code": "internal_error"})
+
+    def test_action_requires_armed_and_new_routes_require_auth(self):
+        with _ServerFixture() as fx:
+            for route in ("/api/observatory", "/api/windows", "/api/screen/latest"):
+                s, _, _ = _raw_request(fx.port, "GET", route, headers={"Host": fx.host})
+                self.assertEqual(s, 403, f"{route} must require token auth")
+            for route in ("/api/screen", "/api/action"):
+                s, _, _ = _raw_request(fx.port, "POST", route, headers={"Host": fx.host}, body=b"{}")
+                self.assertEqual(s, 403, f"{route} must require Origin+token auth")
+            headers = fx.api_headers(extra={"Content-Type": "application/json"})
+            payload = json.dumps({"armed": False, "kind": "apps.open", "args": {"target": "notepad"}}).encode("utf-8")
+            s, rh, body = _raw_request(fx.port, "POST", "/api/action", headers=headers, body=payload)
+            self.assertEqual(s, 403)
+            self._assert_security_headers(rh)
+            self.assertEqual(json.loads(body.decode("utf-8"))["error_code"], "hands_disarmed")
 
 
 if __name__ == "__main__":

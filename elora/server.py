@@ -19,12 +19,14 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 from elora.config import Policy, ServerLimits
+from elora.hands import desktop as desktop_hands
+from elora.observatory import collect_observatory
 from elora.persona import build_system_prompt
 from elora.router import RequestPolicy, Router, redact_secrets
 
 CSP_HEADER = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-    "img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    "img-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 TOKEN_PLACEHOLDER = "__ELORA_TOKEN__"
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -262,7 +264,28 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._handle_status()
             return
 
-        if path in ("/api/chat", "/api/shutdown"):
+        if path == "/api/observatory":
+            if not self._check_api_auth(require_origin=False):
+                self._reject_auth()
+                return
+            self._handle_observatory()
+            return
+
+        if path == "/api/windows":
+            if not self._check_api_auth(require_origin=False):
+                self._reject_auth()
+                return
+            self._handle_windows()
+            return
+
+        if path == "/api/screen/latest":
+            if not self._check_api_auth(require_origin=False):
+                self._reject_auth()
+                return
+            self._handle_screen_latest()
+            return
+
+        if path in ("/api/chat", "/api/shutdown", "/api/screen", "/api/action"):
             self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "POST"})
             return
 
@@ -281,6 +304,20 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._handle_chat()
             return
 
+        if path == "/api/screen":
+            if not self._check_api_auth(require_origin=True):
+                self._reject_auth()
+                return
+            self._handle_screen_capture()
+            return
+
+        if path == "/api/action":
+            if not self._check_api_auth(require_origin=True):
+                self._reject_auth()
+                return
+            self._handle_action()
+            return
+
         if path == "/api/shutdown":
             if not self._check_api_auth(require_origin=True):
                 self._reject_auth()
@@ -288,7 +325,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._handle_shutdown()
             return
 
-        if path in _STATIC_ALLOWLIST or path == "/api/status":
+        if path in _STATIC_ALLOWLIST or path in ("/api/status", "/api/observatory", "/api/windows", "/api/screen/latest"):
             self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "GET"})
             return
 
@@ -386,6 +423,19 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error_code": "invalid_session_id"})
             return
 
+        target_raw = data.get("target")
+        preferred_target: str | None = None
+        pin_target = bool(data.get("pin_target", False))
+        if target_raw is not None and target_raw != "":
+            if not isinstance(target_raw, str):
+                self._send_json(400, {"ok": False, "error_code": "invalid_target"})
+                return
+            valid_ids = {t.target_id for t in self.server.router.lanes.get(lane, [])}
+            if target_raw not in valid_ids:
+                self._send_json(400, {"ok": False, "error_code": "unknown_target"})
+                return
+            preferred_target = target_raw
+
         try:
             system_prompt = build_system_prompt(
                 self.server.persona_path,
@@ -420,7 +470,13 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
                 allowed_data_categories=frozenset(cats or {"chat"}),
             )
 
-            result = self.server.router.ask(messages, lane, req_policy)
+            result = self.server.router.ask(
+                messages,
+                lane,
+                req_policy,
+                preferred_target=preferred_target,
+                pin_target=pin_target,
+            )
             safe_text = redact_secrets(result.text)
             if result.ok and not no_memory:
                 self.server.sessions.record_turn(session_id, message, safe_text)
@@ -441,6 +497,91 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             )
         except Exception:
             self._send_json(500, {"ok": False, "error_code": "internal_error"})
+
+    def _handle_observatory(self) -> None:
+        try:
+            snap = collect_observatory(self.server.policy, self.server.persona_path.parent)
+            self._send_json(200, snap)
+        except Exception:
+            self._send_json(500, {"ok": False, "error_code": "observatory_error"})
+
+    def _handle_windows(self) -> None:
+        try:
+            self._send_json(200, {"ok": True, "windows": desktop_hands.list_windows()})
+        except Exception:
+            self._send_json(500, {"ok": False, "error_code": "windows_error"})
+
+    def _handle_screen_capture(self) -> None:
+        _, err_status = self._read_body_bounded(allow_empty=True)
+        if err_status is not None:
+            self._send_json(err_status, {"ok": False, "error_code": "bad_request"})
+            return
+        capture_path = self.server.persona_path.parent.parent / "tmp" / "capture.png"
+        res = desktop_hands.capture_screen(capture_path)
+        self._send_json(200 if res.get("ok") else 500, res)
+
+    def _handle_screen_latest(self) -> None:
+        capture_path = self.server.persona_path.parent.parent / "tmp" / "capture.png"
+        if not capture_path.is_file():
+            self._send_json(404, {"ok": False, "error_code": "no_capture"})
+            return
+        try:
+            data = capture_path.read_bytes()
+        except OSError:
+            self._send_json(500, {"ok": False, "error_code": "read_error"})
+            return
+        self._send_bytes(200, data, "image/png")
+
+    def _handle_action(self) -> None:
+        raw, err_status = self._read_body_bounded(allow_empty=False)
+        if err_status is not None or raw is None:
+            code = "payload_too_large" if err_status == 413 else "bad_request"
+            self._send_json(err_status or 400, {"ok": False, "error_code": code})
+            return
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error_code": "invalid_json"})
+            return
+        if not isinstance(data, dict):
+            self._send_json(400, {"ok": False, "error_code": "invalid_payload"})
+            return
+        if data.get("armed") is not True:
+            self._send_json(403, {"ok": False, "error_code": "hands_disarmed"})
+            return
+        kind = str(data.get("kind") or "").strip()
+        args = data.get("args") if isinstance(data.get("args"), dict) else {}
+
+        if kind == "apps.open":
+            res = desktop_hands.open_app(str(args.get("target") or ""))
+        elif kind == "apps.focus":
+            pid_val = args.get("pid")
+            title_val = args.get("title")
+            res = desktop_hands.focus_window(
+                pid=int(pid_val) if isinstance(pid_val, int) and not isinstance(pid_val, bool) else None,
+                title_contains=str(title_val) if isinstance(title_val, str) else None,
+            )
+        elif kind == "desktop.click":
+            x_val = args.get("x")
+            y_val = args.get("y")
+            if not isinstance(x_val, int) or isinstance(x_val, bool) or not isinstance(y_val, int) or isinstance(y_val, bool):
+                self._send_json(400, {"ok": False, "error_code": "invalid_coordinates"})
+                return
+            res = desktop_hands.click_screen(
+                x_val,
+                y_val,
+                button=str(args.get("button") or "left"),
+                double=bool(args.get("double", False)),
+            )
+        elif kind == "desktop.type":
+            res = desktop_hands.type_text(str(args.get("text") or ""), press_enter=bool(args.get("enter", False)))
+        elif kind == "desktop.key":
+            res = desktop_hands.send_key(str(args.get("key") or ""))
+        else:
+            self._send_json(400, {"ok": False, "error_code": "unknown_action"})
+            return
+
+        self._send_json(200 if res.get("ok") else 400, {"kind": kind, **res})
 
     def _handle_shutdown(self) -> None:
         _, err_status = self._read_body_bounded(allow_empty=True)
