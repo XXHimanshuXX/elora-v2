@@ -280,6 +280,23 @@ class TestRouter(unittest.TestCase):
             self.assertEqual(calls, ["withtools"])
             self.assertEqual(len(res.tool_calls), 1)
 
+            # Valid tool call must have dict function and str name; malformed shapes fail over
+            lanes_bad = {"fast": [_target("bad1", "m1"), _target("bad2", "m2"), _target("good", "m3")]}
+
+            def bad_shape_http(req, timeout_s, target):
+                if target.provider == "bad1":
+                    return _FakeResp(json.dumps({"choices": ["not-a-dict"]}).encode("utf-8"))
+                if target.provider == "bad2":
+                    return _FakeResp(
+                        json.dumps({"choices": [{"message": {"role": "assistant", "tool_calls": ["oops"]}}]}).encode("utf-8")
+                    )
+                return _FakeResp(_chat_bytes("recovered"))
+
+            r2 = Router(lanes_bad, pol, key_fn=lambda k: "k", http_fn=bad_shape_http)
+            res2 = r2.ask([{"role": "user", "content": "hi"}], "fast", RequestPolicy(frozenset({"bad1", "bad2", "good"}), frozenset({"chat"})))
+            self.assertTrue(res2.ok)
+            self.assertEqual(res2.provider, "good")
+
     def test_oversized_and_bad_content_type_and_malformed_json_fail_over(self):
         with tempfile.TemporaryDirectory() as td:
             pol = _make_policy(Path(td))

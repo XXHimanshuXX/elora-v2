@@ -413,14 +413,33 @@ class Router:
                     outcome = "bad_json"
                     raise ValueError(outcome)
                 choices = data.get("choices")
-                if not isinstance(choices, list) or not choices:
-                    outcome = "empty_choices"
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                    outcome = "bad_response"
                     raise ValueError(outcome)
-                msg = choices[0].get("message") or {}
+                finish_reason = choices[0].get("finish_reason")
+                if finish_reason is not None and not isinstance(finish_reason, str):
+                    outcome = "bad_response"
+                    raise ValueError(outcome)
+                msg = choices[0].get("message")
+                if not isinstance(msg, dict):
+                    outcome = "bad_response"
+                    raise ValueError(outcome)
                 raw_content = msg.get("content")
-                tool_calls = msg.get("tool_calls") or []
-                if not isinstance(tool_calls, list):
-                    tool_calls = []
+                if raw_content is not None and not isinstance(raw_content, str):
+                    outcome = "bad_response"
+                    raise ValueError(outcome)
+                raw_tool_calls = msg.get("tool_calls")
+                tool_calls: list[dict] = []
+                if raw_tool_calls is not None:
+                    if not isinstance(raw_tool_calls, list):
+                        outcome = "bad_response"
+                        raise ValueError(outcome)
+                    for tc in raw_tool_calls:
+                        fn = tc.get("function") if isinstance(tc, dict) else None
+                        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not fn.get("name"):
+                            outcome = "bad_response"
+                            raise ValueError(outcome)
+                        tool_calls.append(tc)
 
                 text = strip_thinking(raw_content) if isinstance(raw_content, str) else ""
                 if not text.strip() and not tool_calls:
@@ -450,6 +469,10 @@ class Router:
                     fallback_from=fallback_from,
                 )
             except urllib.error.HTTPError as exc:
+                try:
+                    exc.close()
+                except Exception:
+                    pass
                 outcome = _classify_http_status(exc.code)
                 self.breaker.trip(target.target_id, outcome)
             except TimeoutError:

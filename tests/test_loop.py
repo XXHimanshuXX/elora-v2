@@ -184,6 +184,13 @@ class TestHandsAndLoop(unittest.TestCase):
             out = run_goal("write and read", router, reg, pol, RequestPolicy(frozenset({"p"})), ["files"], "SYS")
             self.assertEqual(out["status"], "done")
             self.assertEqual(out["text"], "verified done")
+            # Confirm assistant tool_calls message precedes role=tool message
+            roles = [m["role"] for m in router.calls[2]["messages"]]
+            self.assertIn("assistant", roles)
+            a_idx = roles.index("assistant")
+            t_idx = roles.index("tool")
+            self.assertLess(a_idx, t_idx)
+            self.assertIn("tool_calls", router.calls[2]["messages"][a_idx])
             # Confirm tool output injected back was truncated & marked untrusted
             tool_msgs = [m for m in router.calls[2]["messages"] if m["role"] == "tool"]
             self.assertTrue(tool_msgs)

@@ -305,22 +305,49 @@ def _resolve_rg_executable(rg_path: str | None) -> str | None:
     return str(candidate)
 
 
+def _kill_proc_tree(proc: subprocess.Popen) -> None:
+    if sys.platform == "win32":
+        taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "taskkill.exe"
+        if taskkill.is_file():
+            try:
+                subprocess.run(
+                    [str(taskkill), "/T", "/F", "/PID", str(proc.pid)],
+                    shell=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+                return
+            except (OSError, subprocess.SubprocessError):
+                pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
 def _minimal_rg_env(
     policy,
     env_fn: Callable[[object], Mapping[str, str]] | None,
 ) -> dict[str, str]:
     if env_fn is not None:
         return dict(env_fn(policy))
+    if policy is not None:
+        from elora.policy import minimal_child_env
+
+        return minimal_child_env(policy)
     env: dict[str, str] = {}
-    for var in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP"):
+    for var in ("SYSTEMROOT", "WINDIR"):
         val = os.environ.get(var)
         if val:
             env[var] = val
-    policy_temp = getattr(policy, "temp_dir", None)
-    if policy_temp is not None:
-        env.setdefault("TEMP", str(policy_temp))
-        env.setdefault("TMP", str(policy_temp))
+    for var in ("TEMP", "TMP"):
+        val = os.environ.get(var)
+        if val:
+            env[var] = val
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONNOUSERSITE"] = "1"
     return env
 
 
@@ -356,30 +383,52 @@ def _recall_rg(
         str(base_resolved),
     ]
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
             shell=False,
             cwd=str(base_resolved),
             env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=RG_TIMEOUT_S,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except (OSError, ValueError):
         return None
+
+    chunks: list[bytes] = []
+    total = 0
+    deadline = time.monotonic() + RG_TIMEOUT_S
+    try:
+        assert proc.stdout is not None
+        while True:
+            if time.monotonic() >= deadline:
+                _kill_proc_tree(proc)
+                return None
+            chunk = proc.stdout.read(8192)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_RG_STDOUT_BYTES:
+                _kill_proc_tree(proc)
+                return None
+            chunks.append(chunk)
+        rem = max(0.1, deadline - time.monotonic())
+        proc.wait(timeout=rem)
+    except (OSError, subprocess.SubprocessError):
+        _kill_proc_tree(proc)
+        return None
+    finally:
+        if proc.stdout:
+            proc.stdout.close()
 
     if proc.returncode == 1:
         return []
     if proc.returncode != 0:
         return None
-    if len(proc.stdout.encode("utf-8", errors="replace")) > MAX_RG_STDOUT_BYTES:
-        return None
+    stdout_text = b"".join(chunks).decode("utf-8", errors="replace")
 
     hits: list[dict] = []
     file_ok_cache: dict[Path, bool] = {}
-    for raw_line in proc.stdout.splitlines():
+    for raw_line in stdout_text.splitlines():
         if not raw_line.strip():
             continue
         try:
@@ -453,7 +502,14 @@ def recall(
     except OSError:
         return []
 
-    if use_rg and query.isascii() and "\r" not in query and "\n" not in query:
+    # Full Unicode casefold() parity: rg -F -i uses simple folding (misses "SS" vs "Straße").
+    if (
+        use_rg
+        and query.isascii()
+        and "ss" not in query.lower()
+        and "\r" not in query
+        and "\n" not in query
+    ):
         rg_exe = _resolve_rg_executable(rg_path)
         if rg_exe is not None:
             env = _minimal_rg_env(policy, env_fn)

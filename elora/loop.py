@@ -12,6 +12,7 @@ from elora.policy import GateDecision, authorize_capability
 from elora.router import RequestPolicy, Router
 
 MAX_CONTEXT_CHARS = 32000
+MAX_TOOL_CALLS_PER_STEP = 8
 
 
 def _wrap_untrusted_tool_output(capability: str, result: dict[str, Any], max_chars: int) -> str:
@@ -29,15 +30,18 @@ def _wrap_untrusted_tool_output(capability: str, result: dict[str, Any], max_cha
 
 
 def _trim_messages(messages: list[dict[str, Any]], max_chars: int = MAX_CONTEXT_CHARS) -> list[dict[str, Any]]:
+    """Trim oldest conversation groups without orphaning role='tool' messages."""
     if not messages:
         return messages
     total = sum(len(str(m.get("content", ""))) for m in messages)
     if total <= max_chars or len(messages) <= 2:
         return messages
     head = messages[:2]  # system + original goal
-    tail = messages[2:]
+    tail = list(messages[2:])
     while tail and sum(len(str(m.get("content", ""))) for m in head + tail) > max_chars:
         tail.pop(0)
+        while tail and tail[0].get("role") == "tool":
+            tail.pop(0)
     return head + tail
 
 
@@ -65,20 +69,43 @@ def run_goal(
     steps = 0
 
     while steps < policy.max_loop_steps:
-        if (clock() - start) >= policy.request_deadline_s:
+        remaining = policy.request_deadline_s - (clock() - start)
+        if remaining <= 0:
             return {"status": "budget_exceeded", "steps": steps, "text": "", "blocked": "deadline_exceeded"}
 
         steps += 1
         messages = _trim_messages(messages)
-        res = router.ask(messages, lane=lane, request_policy=request_policy, tools=tools_arg)
+        res = router.ask(
+            messages,
+            lane=lane,
+            request_policy=request_policy,
+            tools=tools_arg,
+            deadline_s=remaining,
+        )
         if not res.ok:
             return {"status": "error", "steps": steps, "text": "", "blocked": res.error_code or res.outcome}
 
         if not res.tool_calls:
             return {"status": "done", "steps": steps, "text": res.text, "blocked": None}
 
+        if len(res.tool_calls) > MAX_TOOL_CALLS_PER_STEP:
+            return {"status": "blocked", "steps": steps, "text": "", "blocked": "too_many_tool_calls"}
+
+        # OpenAI-compatible protocol requires assistant tool_calls message BEFORE role='tool' messages.
+        messages.append(
+            {
+                "role": "assistant",
+                "content": res.text or None,
+                "tool_calls": res.tool_calls,
+            }
+        )
+
         for tc in res.tool_calls:
-            fn_info = tc.get("function") or {}
+            if (clock() - start) >= policy.request_deadline_s:
+                return {"status": "budget_exceeded", "steps": steps, "text": "", "blocked": "deadline_exceeded"}
+            fn_info = tc.get("function") if isinstance(tc, dict) else None
+            if not isinstance(fn_info, dict):
+                return {"status": "blocked", "steps": steps, "text": "", "blocked": "invalid_tool_call"}
             cap = fn_info.get("name", "")
             raw_args = fn_info.get("arguments", "{}")
             if not isinstance(cap, str) or not cap:

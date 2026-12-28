@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,16 +25,17 @@ def read_file(args: dict, policy: Policy) -> dict:
     p = Path(_require_str(args, "path")).resolve()
     if not p.is_file():
         return {"ok": False, "error": "not_a_file"}
-    if p.stat().st_size > MAX_READ_BYTES:
+    with p.open("rb") as fh:
+        raw = fh.read(MAX_READ_BYTES + 1)
+    if len(raw) > MAX_READ_BYTES:
         return {"ok": False, "error": "file_too_large"}
-    raw = p.read_bytes()
     if b"\x00" in raw:
         return {"ok": False, "error": "binary_file_rejected"}
     return {"ok": True, "path": str(p), "output": raw.decode("utf-8", errors="replace")}
 
 
 def write_file(args: dict, policy: Policy) -> dict:
-    """Atomic temp-file-and-replace inside writable_roots.
+    """Atomic mkstemp-and-replace inside writable_roots.
 
     Note: os.replace overwrites an existing file / replaces its directory entry.
     """
@@ -45,9 +47,11 @@ def write_file(args: dict, policy: Policy) -> dict:
     if len(data) > MAX_WRITE_BYTES:
         return {"ok": False, "error": "content_too_large"}
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    fd, tmp_name = tempfile.mkstemp(prefix=".elora_", suffix=".tmp", dir=str(p.parent))
+    tmp = Path(tmp_name)
     try:
-        tmp.write_bytes(data)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
         os.replace(tmp, p)
     except OSError:
         try:

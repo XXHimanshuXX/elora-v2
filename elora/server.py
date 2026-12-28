@@ -400,11 +400,25 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             messages.append({"role": "user", "content": message})
 
             base_rp = self.server.request_policy
+            # Compute per-request data categories for the selected lane so switching lanes in UI works.
+            cats = set(base_rp.allowed_data_categories)
+            cats.discard("code")
+            cats.discard("reasoning")
+            cats.discard("vision")
+            if lane == "coding":
+                cats.add("code")
+            elif lane == "reasoning":
+                cats.add("reasoning")
+            elif lane == "vision":
+                cats.add("vision")
             if no_memory:
-                cats = frozenset(c for c in base_rp.allowed_data_categories if c != "memory") or frozenset({"chat"})
-                req_policy = RequestPolicy(approved_providers=base_rp.approved_providers, allowed_data_categories=cats)
-            else:
-                req_policy = base_rp
+                cats.discard("memory")
+            elif "memory" in base_rp.allowed_data_categories:
+                cats.add("memory")
+            req_policy = RequestPolicy(
+                approved_providers=base_rp.approved_providers,
+                allowed_data_categories=frozenset(cats or {"chat"}),
+            )
 
             result = self.server.router.ask(messages, lane, req_policy)
             safe_text = redact_secrets(result.text)

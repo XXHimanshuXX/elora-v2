@@ -253,14 +253,28 @@ def load_policy(path: Path) -> Policy:
         raise ValueError("archive_root must be a non-empty string")
     archive_root = Path(archive_raw).resolve()
 
-    # Enforce writable roots stay off C: (on Windows) and inside allowed_roots (containment permitted)
-    for wr in writable_roots:
-        if wr.drive and wr.drive.upper() == "C:":
-            raise ValueError(f"Writable root on C: drive is forbidden: {wr}")
+    # Reject UNC / device / C:\ paths for app-controlled writable/archive/temp locations
+    def _reject_unsafe_loc(p: Path, raw_entry: str, label: str) -> None:
+        if raw_entry.startswith(("\\\\", "//")):
+            raise ValueError(f"{label} must not be UNC or device path: {raw_entry!r}")
+        if p.drive and p.drive.upper() == "C:":
+            raise ValueError(f"{label} on C: drive is forbidden: {p}")
+
+    _reject_unsafe_loc(archive_root, archive_raw, "archive_root")
+    temp_raw = str(raw.get("temp_dir", r"D:\Developer\Caches\temp"))
+    temp_dir = Path(temp_raw).resolve()
+    _reject_unsafe_loc(temp_dir, temp_raw, "temp_dir")
+
+    # Enforce writable roots stay off C:/UNC and inside allowed_roots (containment permitted)
+    for wr_raw, wr in zip(raw.get("writable_roots", []), writable_roots):
+        _reject_unsafe_loc(wr, wr_raw, "Writable root")
         if not any(_is_within(wr, ar) for ar in allowed_roots):
             raise ValueError(f"Writable root must be contained within allowed_roots: {wr}")
         if any(_is_within(wr, sr) or _is_within(sr, wr) for sr in secret_roots):
             raise ValueError(f"Writable root overlaps secret_roots: {wr}")
+
+    if any(_is_within(archive_root, sr) or _is_within(sr, archive_root) for sr in secret_roots):
+        raise ValueError(f"archive_root overlaps secret_roots: {archive_root}")
 
     globs = raw.get("blocked_secret_globs")
     if not isinstance(globs, list) or not globs or not all(isinstance(g, str) and g for g in globs):
@@ -296,7 +310,6 @@ def load_policy(path: Path) -> Policy:
             raise ValueError(f"server_limits missing or invalid for {req!r}")
     server_limits = ServerLimits(**{k: int(sl_raw[k]) for k in _REQUIRED_SERVER_LIMITS})
 
-    temp_dir = Path(raw.get("temp_dir", r"D:\Developer\Caches\temp")).resolve()
     return Policy(
         allowed_roots=allowed_roots,
         writable_roots=writable_roots,

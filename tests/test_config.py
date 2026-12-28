@@ -118,7 +118,8 @@ class TestConfigAndValidation(unittest.TestCase):
                 load_lanes(p)
 
     def test_load_policy_allows_containment_and_blocks_c_writable(self):
-        with tempfile.TemporaryDirectory() as td:
+        base_tmp = Path(r"D:\Developer\Caches\temp") if Path(r"D:\Developer\Caches\temp").exists() else None
+        with tempfile.TemporaryDirectory(dir=base_tmp) as td:
             root = Path(td)
             allowed = root / "workspace"
             writable = allowed / "notes"

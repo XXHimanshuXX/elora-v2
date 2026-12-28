@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from elora.config import Policy
@@ -11,6 +13,27 @@ from elora.policy import minimal_child_env, validate_path
 
 DEFAULT_TIMEOUT_S = 30
 MAX_OUTPUT_BYTES = 16384
+
+
+def _kill_proc_tree(proc: subprocess.Popen) -> None:
+    if sys.platform == "win32":
+        taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "taskkill.exe"
+        if taskkill.is_file():
+            try:
+                subprocess.run(
+                    [str(taskkill), "/T", "/F", "/PID", str(proc.pid)],
+                    shell=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+                return
+            except (OSError, subprocess.SubprocessError):
+                pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
 
 
 def run_unittest(args: dict, policy: Policy) -> dict:
@@ -24,7 +47,14 @@ def run_unittest(args: dict, policy: Policy) -> dict:
     if not start_dir.is_dir():
         return {"ok": False, "error": "start_dir_not_directory"}
     pattern = args.get("pattern", "test_*.py")
-    if not isinstance(pattern, str) or "/" in pattern or "\\" in pattern or ".." in pattern or not pattern.endswith(".py"):
+    if (
+        not isinstance(pattern, str)
+        or pattern.startswith("-")
+        or "/" in pattern
+        or "\\" in pattern
+        or ".." in pattern
+        or not pattern.endswith(".py")
+    ):
         return {"ok": False, "error": "invalid_pattern"}
 
     policy.temp_dir.mkdir(parents=True, exist_ok=True)
@@ -38,15 +68,40 @@ def run_unittest(args: dict, policy: Policy) -> dict:
         shell=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
     )
+    chunks: list[bytes] = []
+    total = 0
+    truncated = False
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_S
     try:
-        out, _ = proc.communicate(timeout=DEFAULT_TIMEOUT_S)
+        assert proc.stdout is not None
+        while True:
+            if time.monotonic() >= deadline:
+                _kill_proc_tree(proc)
+                return {
+                    "ok": False,
+                    "error": "timeout",
+                    "output": b"".join(chunks).decode("utf-8", errors="replace"),
+                }
+            chunk = proc.stdout.read(4096)
+            if not chunk:
+                break
+            if total < MAX_OUTPUT_BYTES:
+                take = chunk[: MAX_OUTPUT_BYTES - total]
+                chunks.append(take)
+                total += len(take)
+            if total >= MAX_OUTPUT_BYTES:
+                truncated = True
+                _kill_proc_tree(proc)
+                break
+        proc.wait(timeout=max(0.1, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
-        proc.kill()
-        out, _ = proc.communicate(timeout=5)
-        return {"ok": False, "error": "timeout", "output": (out or "")[:MAX_OUTPUT_BYTES]}
-    capped = (out or "")[:MAX_OUTPUT_BYTES]
-    return {"ok": proc.returncode == 0, "returncode": proc.returncode, "output": capped}
+        _kill_proc_tree(proc)
+        return {"ok": False, "error": "timeout", "output": b"".join(chunks).decode("utf-8", errors="replace")}
+    finally:
+        if proc.stdout:
+            proc.stdout.close()
+    text = b"".join(chunks).decode("utf-8", errors="replace")
+    if truncated:
+        return {"ok": False, "error": "output_limit_exceeded", "output": text}
+    return {"ok": proc.returncode == 0, "returncode": proc.returncode, "output": text}

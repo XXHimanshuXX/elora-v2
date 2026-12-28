@@ -234,10 +234,18 @@ def _cmd_memory(args) -> int:
 
 
 def _cmd_serve(args) -> int:
+    from elora.router import RequestPolicy
     from elora.server import create_server
 
     router, lanes, policy, _breaker = _build_router()
-    rp = _request_policy(lanes, args.lane, None, include_memory=True)
+    # Approve enabled+reviewed providers across all lanes so UI lane switching works safely.
+    approved = {
+        t.provider
+        for targets in lanes.values()
+        for t in targets
+        if t.enabled and t.billing_verified_at and t.data_policy_reviewed
+    }
+    rp = RequestPolicy(frozenset(approved), frozenset({"chat", "memory"}))
     srv, _token = create_server(
         router=router,
         policy=policy,

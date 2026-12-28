@@ -134,6 +134,21 @@ class TestMemory(unittest.TestCase):
                 timed_out = recall(mem_dir, "match", use_rg=True, rg_path=str(fake_rg))
             self.assertEqual(timed_out, baseline)
 
+    def test_recall_ss_eszett_parity_uses_stdlib(self):
+        with tempfile.TemporaryDirectory() as td:
+            mdir = Path(td) / "memory"
+            mdir.mkdir()
+            (mdir / "street.md").write_text("Straße in Berlin\n", encoding="utf-8")
+            hits = recall(mdir, "SS", use_rg=True, rg_path=r"C:\nonexistent\rg.exe")
+            self.assertEqual(len(hits), 1)
+            self.assertIn("Straße", hits[0]["text"])
+            # Even with real rg present, "SS" falls back to stdlib for full casefold parity
+            import shutil
+            real_rg = shutil.which("rg")
+            if real_rg:
+                hits_rg = recall(mdir, "SS", use_rg=True, rg_path=real_rg)
+                self.assertEqual(hits_rg, hits)
+
     def test_recall_non_ascii_query_uses_stdlib_without_calling_rg(self):
         with tempfile.TemporaryDirectory() as td:
             mem_dir = Path(td) / "memory"
@@ -164,31 +179,37 @@ class TestMemory(unittest.TestCase):
 
             captured: dict = {}
 
-            def fake_run(cmd, **kwargs):
-                captured["cmd"] = cmd
-                captured["kwargs"] = kwargs
-                # Emit JSON match line as rg --json does
-                import json
+            class _FakePopen:
+                def __init__(self, cmd, **kwargs):
+                    captured["cmd"] = cmd
+                    captured["kwargs"] = kwargs
+                    import io, json
+                    match_line = json.dumps(
+                        {
+                            "type": "match",
+                            "data": {
+                                "path": {"text": str(target)},
+                                "line_number": 1,
+                                "lines": {"text": "hello world\n"},
+                            },
+                        }
+                    )
+                    self.stdout = io.BytesIO((match_line + "\n").encode("utf-8"))
+                    self.returncode = 0
+                    self.pid = 99999
 
-                match_line = json.dumps(
-                    {
-                        "type": "match",
-                        "data": {
-                            "path": {"text": str(target)},
-                            "line_number": 1,
-                            "lines": {"text": "hello world\n"},
-                        },
-                    }
-                )
-                return subprocess.CompletedProcess(cmd, 0, stdout=match_line + "\n", stderr="")
+                def wait(self, timeout=None):
+                    return 0
+
+                def kill(self):
+                    pass
 
             with mock.patch.dict(os.environ, {"ELORA_COARENA_API_KEY": "secret-should-not-leak"}, clear=False):
-                with mock.patch("elora.memory.subprocess.run", side_effect=fake_run):
+                with mock.patch("elora.memory.subprocess.Popen", _FakePopen):
                     hits = recall(mem_dir, "hello", use_rg=True, rg_path=str(fake_rg))
 
             self.assertEqual(hits, [{"path": "note.md", "line": 1, "text": "hello world"}])
             self.assertFalse(captured["kwargs"].get("shell", True))
-            self.assertEqual(captured["kwargs"].get("timeout"), 3)
             env = captured["kwargs"].get("env", {})
             self.assertNotIn("ELORA_COARENA_API_KEY", env)
             self.assertEqual(env.get("PYTHONDONTWRITEBYTECODE"), "1")
@@ -201,7 +222,7 @@ class TestMemory(unittest.TestCase):
                 seen_policies.append(pol)
                 return {"CUSTOM": "1", "PYTHONDONTWRITEBYTECODE": "1"}
 
-            with mock.patch("elora.memory.subprocess.run", side_effect=fake_run):
+            with mock.patch("elora.memory.subprocess.Popen", _FakePopen):
                 recall(mem_dir, "hello", use_rg=True, policy=sentinel_policy, env_fn=custom_env, rg_path=str(fake_rg))
             self.assertEqual(seen_policies, [sentinel_policy])
             self.assertEqual(captured["kwargs"]["env"], {"CUSTOM": "1", "PYTHONDONTWRITEBYTECODE": "1"})
