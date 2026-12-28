@@ -33,6 +33,38 @@
       "extra_headers": {}
     },
     {
+      "provider": "amd",
+      "base_url": "https://developer.amd.com.cn/radeon/api/v1",
+      "key_env": "ELORA_AMD_API_KEY",
+      "model": "Gemma-4-31B-IT",
+      "timeout_s": 15,
+      "enabled": true,
+      "billing_verified_at": "2026-12-29",
+      "data_policy_reviewed": true,
+      "allowed_data_categories": ["chat", "memory"],
+      "supports_tools": true,
+      "capabilities": ["chat", "tools"],
+      "max_response_bytes": 1048576,
+      "allow_env_proxy": false,
+      "extra_headers": {}
+    },
+    {
+      "provider": "amd",
+      "base_url": "https://developer.amd.com.cn/radeon/api/v1",
+      "key_env": "ELORA_AMD_API_KEY",
+      "model": "Qwen3.8-Flash-Next",
+      "timeout_s": 15,
+      "enabled": true,
+      "billing_verified_at": "2026-12-29",
+      "data_policy_reviewed": true,
+      "allowed_data_categories": ["chat", "memory"],
+      "supports_tools": true,
+      "capabilities": ["chat", "tools"],
+      "max_response_bytes": 1048576,
+      "allow_env_proxy": false,
+      "extra_headers": {}
+    },
+    {
       "provider": "apinex",
       "base_url": "https://api.apinex.bond/v1",
       "key_env": "ELORA_APINEX_API_KEY",
@@ -85,6 +117,22 @@
   ],
   "coding": [
     {
+      "provider": "amd",
+      "base_url": "https://developer.amd.com.cn/radeon/api/v1",
+      "key_env": "ELORA_AMD_API_KEY",
+      "model": "DeepSeek-V4.1-Flash",
+      "timeout_s": 20,
+      "enabled": true,
+      "billing_verified_at": "2026-12-29",
+      "data_policy_reviewed": true,
+      "allowed_data_categories": ["chat", "code", "memory"],
+      "supports_tools": true,
+      "capabilities": ["chat", "tools"],
+      "max_response_bytes": 1048576,
+      "allow_env_proxy": false,
+      "extra_headers": {}
+    },
+    {
       "provider": "freemodel",
       "base_url": "https://freemodel.in/v1",
       "key_env": "ELORA_FREEMODEL_API_KEY",
@@ -135,6 +183,22 @@
   ],
   "reasoning": [
     {
+      "provider": "amd",
+      "base_url": "https://developer.amd.com.cn/radeon/api/v1",
+      "key_env": "ELORA_AMD_API_KEY",
+      "model": "Qwen4-35B-A3B",
+      "timeout_s": 25,
+      "enabled": true,
+      "billing_verified_at": "2026-12-29",
+      "data_policy_reviewed": true,
+      "allowed_data_categories": ["chat", "reasoning", "memory"],
+      "supports_tools": true,
+      "capabilities": ["chat", "tools"],
+      "max_response_bytes": 1048576,
+      "allow_env_proxy": false,
+      "extra_headers": {}
+    },
+    {
       "provider": "apinex",
       "base_url": "https://api.apinex.bond/v1",
       "key_env": "ELORA_APINEX_API_KEY",
@@ -184,6 +248,22 @@
     }
   ],
   "vision": [
+    {
+      "provider": "amd",
+      "base_url": "https://developer.amd.com.cn/radeon/api/v1",
+      "key_env": "ELORA_AMD_API_KEY",
+      "model": "MiniCPM-V-4.7-35B-A3B",
+      "timeout_s": 25,
+      "enabled": true,
+      "billing_verified_at": "2026-12-29",
+      "data_policy_reviewed": true,
+      "allowed_data_categories": ["chat", "vision", "memory"],
+      "supports_tools": false,
+      "capabilities": ["chat", "vision"],
+      "max_response_bytes": 1048576,
+      "allow_env_proxy": false,
+      "extra_headers": {}
+    },
     {
       "provider": "openrouter",
       "base_url": "https://openrouter.ai/api/v1",
