@@ -566,6 +566,39 @@ class TestHardenedServer(unittest.TestCase):
             self._assert_security_headers(rh)
             self.assertEqual(json.loads(body.decode("utf-8"))["error_code"], "hands_disarmed")
 
+    def test_persistent_chat_history_list_load_and_archive(self):
+        with _ServerFixture() as fx:
+            headers = fx.api_headers(extra={"Content-Type": "application/json"})
+            payload = json.dumps({"message": "remember this chat", "lane": "fast", "session_id": "hist_1"}).encode("utf-8")
+            s, rh, body = _raw_request(fx.port, "POST", "/api/chat", headers=headers, body=payload)
+            self.assertEqual(s, 200)
+            self._assert_security_headers(rh)
+
+            s2, _, b2 = _raw_request(fx.port, "GET", "/api/sessions", headers=fx.api_headers())
+            self.assertEqual(s2, 200)
+            sessions = json.loads(b2.decode("utf-8"))["sessions"]
+            self.assertEqual(len(sessions), 1)
+            self.assertEqual(sessions[0]["id"], "hist_1")
+            self.assertEqual(sessions[0]["turns"], 1)
+
+            s3, _, b3 = _raw_request(fx.port, "GET", "/api/sessions/hist_1", headers=fx.api_headers())
+            self.assertEqual(s3, 200)
+            self.assertEqual(len(json.loads(b3.decode("utf-8"))["session"]["messages"]), 2)
+
+            s4, _, _ = _raw_request(
+                fx.port,
+                "POST",
+                "/api/sessions/archive",
+                headers=headers,
+                body=json.dumps({"session_id": "hist_1"}).encode("utf-8"),
+            )
+            self.assertEqual(s4, 200)
+            s5, _, b5 = _raw_request(fx.port, "GET", "/api/sessions", headers=fx.api_headers())
+            self.assertEqual(s5, 200)
+            self.assertEqual(json.loads(b5.decode("utf-8"))["sessions"], [])
+            archived_files = list((fx.policy.archive_root / "chats").glob("hist_1-*.json"))
+            self.assertEqual(len(archived_files), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

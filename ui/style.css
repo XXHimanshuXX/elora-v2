@@ -212,6 +212,143 @@ body {
   transform: scale(0.97);
 }
 
+/* Global warning banner */
+.global-banner {
+  padding: 9px 14px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a;
+  flex-shrink: 0;
+  animation: view-in 0.2s var(--ease) both;
+}
+
+.global-banner.is-err {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.16);
+  color: #fecaca;
+}
+
+.arm-chip.needs-attention {
+  border-color: var(--amber);
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.28);
+  animation: pulse 0.7s ease-in-out 3;
+}
+
+/* Deck shell + persistent history rail */
+.deck-shell {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.deck-shell.history-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.deck-shell.history-collapsed .history-bezel {
+  display: none;
+}
+
+.history-bezel {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.history-panel {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+
+.history-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.history-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 10px;
+  padding: 2px;
+  border: 1px solid transparent;
+  transition: background 0.18s var(--ease), border-color 0.18s var(--ease);
+}
+
+.history-item:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.history-item.is-active {
+  background: var(--surface-raised);
+  border-color: var(--rim-strong);
+}
+
+.history-open {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  padding: 6px 6px 6px 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.history-title {
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-meta {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.history-archive {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 13px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0.5;
+}
+
+.history-archive:hover {
+  color: #fca5a5;
+  opacity: 1;
+  background: rgba(239, 68, 68, 0.14);
+}
+
 /* Workspace & double-bezel cards */
 .workspace {
   flex: 1;
@@ -1101,6 +1238,12 @@ body {
 }
 
 @media (max-width: 900px) {
+  .deck-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .history-bezel {
+    max-height: 200px;
+  }
   .hands-layout,
   .machine-top,
   .machine-bottom {

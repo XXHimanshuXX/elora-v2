@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
+from elora.chats import ChatHistoryStore
 from elora.config import Policy, ServerLimits
 from elora.hands import desktop as desktop_hands
 from elora.observatory import collect_observatory
@@ -285,7 +286,22 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._handle_screen_latest()
             return
 
-        if path in ("/api/chat", "/api/shutdown", "/api/screen", "/api/action"):
+        if path == "/api/sessions":
+            if not self._check_api_auth(require_origin=False):
+                self._reject_auth()
+                return
+            self._handle_sessions_list()
+            return
+
+        if path.startswith("/api/sessions/"):
+            if not self._check_api_auth(require_origin=False):
+                self._reject_auth()
+                return
+            sid = path.removeprefix("/api/sessions/")
+            self._handle_session_get(sid)
+            return
+
+        if path in ("/api/chat", "/api/shutdown", "/api/screen", "/api/action", "/api/sessions/archive"):
             self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "POST"})
             return
 
@@ -316,6 +332,13 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
                 self._reject_auth()
                 return
             self._handle_action()
+            return
+
+        if path == "/api/sessions/archive":
+            if not self._check_api_auth(require_origin=True):
+                self._reject_auth()
+                return
+            self._handle_session_archive()
             return
 
         if path == "/api/shutdown":
@@ -446,7 +469,16 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             if system_prompt:
                 messages.append({"role": "system", "content": system_prompt})
             if not no_memory:
-                messages.extend(self.server.sessions.get_history(session_id))
+                hist = self.server.sessions.get_history(session_id)
+                if not hist:
+                    saved = self.server.chat_history.load_session(session_id)
+                    if saved and isinstance(saved.get("messages"), list):
+                        hist = [
+                            {"role": m.get("role"), "content": m.get("content", "")}
+                            for m in saved["messages"]
+                            if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+                        ][-self.server.limits.max_history_turns * 2 :]
+                messages.extend(hist)
             messages.append({"role": "user", "content": message})
 
             base_rp = self.server.request_policy
@@ -480,6 +512,15 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             safe_text = redact_secrets(result.text)
             if result.ok and not no_memory:
                 self.server.sessions.record_turn(session_id, message, safe_text)
+                self.server.chat_history.record_turn(
+                    session_id,
+                    message,
+                    safe_text,
+                    lane=lane,
+                    provider=str(result.provider),
+                    model=str(result.model),
+                    latency_ms=int(result.latency_ms),
+                )
 
             self._send_json(
                 200,
@@ -583,6 +624,36 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json(200 if res.get("ok") else 400, {"kind": kind, **res})
 
+    def _handle_sessions_list(self) -> None:
+        self._send_json(200, {"ok": True, "sessions": self.server.chat_history.list_sessions()})
+
+    def _handle_session_get(self, session_id: str) -> None:
+        if not _SESSION_ID_RE.match(session_id):
+            self._send_json(400, {"ok": False, "error_code": "invalid_session_id"})
+            return
+        data = self.server.chat_history.load_session(session_id)
+        if data is None:
+            self._send_json(404, {"ok": False, "error_code": "not_found"})
+            return
+        self._send_json(200, {"ok": True, "session": data})
+
+    def _handle_session_archive(self) -> None:
+        raw, err_status = self._read_body_bounded(allow_empty=False)
+        if err_status is not None or raw is None:
+            self._send_json(err_status or 400, {"ok": False, "error_code": "bad_request"})
+            return
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error_code": "invalid_json"})
+            return
+        sid = data.get("session_id") if isinstance(data, dict) else None
+        if not isinstance(sid, str) or not _SESSION_ID_RE.match(sid):
+            self._send_json(400, {"ok": False, "error_code": "invalid_session_id"})
+            return
+        archived = self.server.chat_history.archive_session(sid)
+        self._send_json(200 if archived else 404, {"ok": archived, "session_id": sid})
+
     def _handle_shutdown(self) -> None:
         _, err_status = self._read_body_bounded(allow_empty=True)
         if err_status is not None:
@@ -625,6 +696,10 @@ class EloraHTTPServer(ThreadingHTTPServer):
             max_history_turns=self.limits.max_history_turns,
             max_history_bytes=self.limits.max_history_bytes,
             clock=clock,
+        )
+        self.chat_history = ChatHistoryStore(
+            self.persona_path.parent / "chats",
+            archive_dir=self.policy.archive_root / "chats",
         )
         super().__init__(server_address, _EloraRequestHandler)
 

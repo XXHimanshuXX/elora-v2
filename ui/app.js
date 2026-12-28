@@ -6,7 +6,13 @@
 
   const coreDot = document.getElementById("core-dot");
   const statusPill = document.getElementById("status-pill");
+  const globalBanner = document.getElementById("global-banner");
   const stopServerBtn = document.getElementById("stop-server-btn");
+  const deckShell = document.querySelector(".deck-shell");
+  const historyToggleBtn = document.getElementById("history-toggle-btn");
+  const historyNewBtn = document.getElementById("history-new-btn");
+  const historyList = document.getElementById("history-list");
+  const armChip = document.querySelector(".arm-chip");
   const viewTabs = Array.from(document.querySelectorAll(".view-tab"));
   const views = {
     deck: document.getElementById("view-deck"),
@@ -66,6 +72,130 @@
   let captureHeight = 0;
   let lastBlobUrl = "";
   let routeTimer = null;
+  let bannerTimer = null;
+
+  function showBanner(msg, isErr) {
+    if (!globalBanner) return;
+    globalBanner.textContent = msg;
+    globalBanner.classList.remove("is-hidden");
+    globalBanner.classList.toggle("is-err", Boolean(isErr));
+    clearTimeout(bannerTimer);
+    if (!isErr) {
+      bannerTimer = setTimeout(() => {
+        globalBanner.classList.add("is-hidden");
+      }, 4500);
+    }
+  }
+
+  function handleAuthStatus(status) {
+    if (status === 403) {
+      showBanner("Session expired (server restarted) — press F5 to reconnect this tab.", true);
+      setStatus("Refresh (F5)", "err");
+      return true;
+    }
+    return false;
+  }
+
+  async function loadSessions() {
+    if (!historyList) return;
+    try {
+      const resp = await fetch("/api/sessions", { method: "GET", headers: apiHeaders(false) });
+      if (handleAuthStatus(resp.status) || !resp.ok) return;
+      const data = await resp.json();
+      const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      clearEl(historyList);
+      if (sessions.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No saved chats yet.";
+        historyList.appendChild(p);
+        return;
+      }
+      for (const s of sessions) {
+        const row = document.createElement("div");
+        row.className = "history-item";
+        if (s.id === sessionId) row.classList.add("is-active");
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "history-open";
+        const title = document.createElement("span");
+        title.className = "history-title";
+        title.textContent = s.title || "Untitled chat";
+        const meta = document.createElement("span");
+        meta.className = "history-meta";
+        meta.textContent = `${s.lane || "fast"} · ${s.turns || 0} turn${s.turns === 1 ? "" : "s"}`;
+        openBtn.appendChild(title);
+        openBtn.appendChild(meta);
+        openBtn.addEventListener("click", () => openSession(s.id));
+
+        const archBtn = document.createElement("button");
+        archBtn.type = "button";
+        archBtn.className = "history-archive";
+        archBtn.title = "Archive chat";
+        archBtn.textContent = "×";
+        archBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          archiveSession(s.id);
+        });
+        row.appendChild(openBtn);
+        row.appendChild(archBtn);
+        historyList.appendChild(row);
+      }
+    } catch (_err) {
+      // ignore transient error
+    }
+  }
+
+  async function openSession(sid) {
+    if (busy || stopped) return;
+    try {
+      const resp = await fetch(`/api/sessions/${encodeURIComponent(sid)}`, { method: "GET", headers: apiHeaders(false) });
+      if (handleAuthStatus(resp.status) || !resp.ok) return;
+      const data = await resp.json();
+      const sess = data.session;
+      if (!sess) return;
+      sessionId = sess.id || sid;
+      if (sess.lane && statusLanes[sess.lane]) {
+        laneSelect.value = sess.lane;
+        populateTargets(sess.lane, "");
+      }
+      clearEl(messagesEl);
+      for (const m of sess.messages || []) {
+        if (m.role === "user") {
+          appendMessage("user", m.content || "", "You");
+        } else if (m.role === "assistant") {
+          const lat = typeof m.latency_ms === "number" ? `${m.latency_ms}ms` : "";
+          const meta = [m.provider, m.model, lat].filter(Boolean).join(" · ");
+          appendMessage("assistant", m.content || "", meta);
+        }
+      }
+      syncHero();
+      traceText.textContent = `Loaded saved chat (${(sess.messages || []).length / 2} turns)`;
+      loadSessions();
+    } catch (_err) {
+      showBanner("Failed to open saved chat.", true);
+    }
+  }
+
+  async function archiveSession(sid) {
+    try {
+      const resp = await fetch("/api/sessions/archive", {
+        method: "POST",
+        headers: apiHeaders(true),
+        body: JSON.stringify({ session_id: sid }),
+      });
+      if (handleAuthStatus(resp.status)) return;
+      if (sid === sessionId) {
+        sessionId = "";
+        clearEl(messagesEl);
+        syncHero();
+      }
+      loadSessions();
+      showBanner("Chat moved to archive (D:\\Archive\\elora-v2\\chats).", false);
+    } catch (_err) {
+      showBanner("Failed to archive chat.", true);
+    }
+  }
 
   function apiHeaders(includeJson) {
     const h = { "X-Elora-Client": "ui", "X-Elora-Token": token };
@@ -242,7 +372,7 @@
     try {
       const resp = await fetch("/api/status", { method: "GET", headers: apiHeaders(false) });
       if (!resp.ok) {
-        setStatus(`Status ${resp.status}`, "err");
+        if (!handleAuthStatus(resp.status)) setStatus(`Status ${resp.status}`, "err");
         return;
       }
       const data = await resp.json();
@@ -361,6 +491,7 @@
         headers: apiHeaders(true),
         body: JSON.stringify(payload),
       });
+      if (handleAuthStatus(resp.status)) return;
       const data = await resp.json();
       if (data.session_id && !noMemoryBox.checked) sessionId = data.session_id;
 
@@ -374,6 +505,7 @@
         traceText.textContent = chain;
         setStatus(`${prov} · ${lat}`, fb.length > 0 ? "warn" : "ok");
         appendMessage("assistant", data.text || "", `${prov} · ${mod} · ${lat}`);
+        if (!noMemoryBox.checked) loadSessions();
       } else {
         const err = data.error_code || data.outcome || `http_${resp.status}`;
         traceText.textContent = `${chain} · ${err}`;
@@ -435,7 +567,14 @@
 
   async function runAction(kind, args) {
     if (!armHands.checked) {
-      logAction(`Blocked (${kind}): toggle Hands from Locked → Armed first.`);
+      const msg = `Hands are Locked — flip Locked → Armed in Eyes & Hands to run ${kind}.`;
+      logAction(msg);
+      showBanner(msg, false);
+      if (armChip) {
+        armChip.classList.remove("needs-attention");
+        void armChip.offsetWidth;
+        armChip.classList.add("needs-attention");
+      }
       return;
     }
     logAction(`Running ${kind}…`);
@@ -445,6 +584,7 @@
         headers: apiHeaders(true),
         body: JSON.stringify({ armed: true, kind, args }),
       });
+      if (handleAuthStatus(resp.status)) return;
       const data = await resp.json();
       if (data.ok) {
         logAction(`OK · ${kind} ${JSON.stringify(args)}`);
@@ -620,14 +760,23 @@
     }
   });
 
-  newChatBtn.addEventListener("click", () => {
+  function resetChat() {
     if (busy || stopped) return;
     sessionId = "";
     clearEl(messagesEl);
     syncHero();
-    traceText.textContent = "Standby — session reset";
+    traceText.textContent = "Standby — new chat";
     refreshStatus();
-  });
+    loadSessions();
+  }
+
+  newChatBtn.addEventListener("click", resetChat);
+  if (historyNewBtn) historyNewBtn.addEventListener("click", resetChat);
+  if (historyToggleBtn && deckShell) {
+    historyToggleBtn.addEventListener("click", () => {
+      deckShell.classList.toggle("history-collapsed");
+    });
+  }
 
   armHands.addEventListener("change", () => {
     armLabel.textContent = armHands.checked ? "Armed" : "Locked";
@@ -694,4 +843,5 @@
 
   syncHero();
   refreshStatus();
+  loadSessions();
 })();

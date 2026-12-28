@@ -32,13 +32,29 @@
       </div>
     </header>
 
+    <div id="global-banner" class="global-banner is-hidden" role="alert" aria-live="assertive"></div>
+
     <main class="workspace">
-      <!-- VIEW 1: DECK (CHAT + MODEL PICKER + ROUTE TRACE) -->
+      <!-- VIEW 1: DECK (HISTORY SIDEBAR + CHAT + MODEL PICKER + ROUTE TRACE) -->
       <section id="view-deck" class="view is-active" aria-label="Command deck">
-        <div class="bezel deck-bezel">
-          <div class="panel deck-panel">
-            <div class="deck-toolbar">
-              <div class="toolbar-group">
+        <div class="deck-shell">
+          <aside id="history-rail" class="bezel history-bezel" aria-label="Saved chats">
+            <div class="panel history-panel">
+              <div class="history-head">
+                <span class="field-label">History</span>
+                <button type="button" id="history-new-btn" class="btn-subtle">+ New</button>
+              </div>
+              <div id="history-list" class="history-list">
+                <p class="muted-note">No saved chats yet.</p>
+              </div>
+            </div>
+          </aside>
+
+          <div class="bezel deck-bezel">
+            <div class="panel deck-panel">
+              <div class="deck-toolbar">
+                <button type="button" id="history-toggle-btn" class="btn-subtle" title="Toggle chat history">History</button>
+                <div class="toolbar-group">
                 <label class="field-label" for="lane-select">Lane</label>
                 <select id="lane-select" class="select-input">
                   <option value="fast">fast</option>
@@ -103,6 +119,7 @@
               </button>
             </form>
           </div>
+        </div>
         </div>
       </section>
 
