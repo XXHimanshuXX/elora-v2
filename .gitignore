@@ -1,0 +1,20 @@
+# Private memory & runtime state (never commit personal data or keys)
+memory/profile.md
+memory/decisions.md
+memory/notes/
+memory/ledger.jsonl
+memory/ledger.jsonl.*
+memory/.cooldowns.json
+memory/.cooldowns.json.tmp
+
+# Secrets & local env
+*.env
+*.key
+.env*
+
+# Python / tests / scratch
+__pycache__/
+*.py[cod]
+.pytest_cache/
+tmp/
+.superpowers/

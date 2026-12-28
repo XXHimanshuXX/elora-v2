@@ -1,0 +1,46 @@
+{
+  "allowed_roots": [
+    "D:\\Coding\\active\\ELORA",
+    "D:\\Workspace"
+  ],
+  "writable_roots": [
+    "D:\\Coding\\active\\ELORA\\memory\\notes",
+    "D:\\Coding\\active\\ELORA\\tmp"
+  ],
+  "archive_root": "D:\\Archive\\elora-v2",
+  "secret_roots": [
+    "D:\\.elora\\secrets",
+    "D:\\Developer\\OpenUltronHome",
+    "C:\\Users\\HARSH\\Desktop"
+  ],
+  "blocked_secret_globs": [
+    "*.env",
+    "*.key",
+    "*.pem",
+    "Api.txt",
+    "cloud-keys.env",
+    "credentials*"
+  ],
+  "cooldown_s": 120,
+  "max_cooldown_s": 3600,
+  "request_deadline_s": 30,
+  "max_loop_steps": 6,
+  "max_tool_output_chars": 4000,
+  "lane_max_tokens": {
+    "fast": 1024,
+    "coding": 2048,
+    "reasoning": 3072,
+    "vision": 1024
+  },
+  "ledger_max_bytes": 1048576,
+  "ledger_max_backups": 3,
+  "server_limits": {
+    "max_body_bytes": 65536,
+    "max_threads": 8,
+    "max_sessions": 20,
+    "session_idle_ttl_s": 1800,
+    "max_history_turns": 10,
+    "max_history_bytes": 32768,
+    "read_timeout_s": 10
+  }
+}
