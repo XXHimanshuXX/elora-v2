@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="elora-token" content="__ELORA_TOKEN__">
+  <title>ELORA</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <h1>ELORA</h1>
+      </div>
+      <div id="status-pill" class="status-pill" role="status" aria-live="polite">Connecting…</div>
+      <div class="controls">
+        <label class="control-label" for="lane-select">Lane</label>
+        <select id="lane-select" name="lane">
+          <option value="fast">fast</option>
+          <option value="coding">coding</option>
+          <option value="reasoning">reasoning</option>
+          <option value="vision">vision</option>
+        </select>
+        <label class="checkbox-label" for="no-memory">
+          <input type="checkbox" id="no-memory">
+          <span>No-memory</span>
+        </label>
+        <button type="button" id="new-chat-btn" class="btn">New Chat</button>
+        <button type="button" id="stop-server-btn" class="btn btn-danger">Stop Server</button>
+      </div>
+    </header>
+
+    <main id="messages" class="messages" aria-live="polite"></main>
+
+    <form id="chat-form" class="composer" autocomplete="off">
+      <textarea id="prompt-input" rows="2" placeholder="Ask ELORA anything… (Enter to send, Shift+Enter for newline)" required></textarea>
+      <button type="submit" id="send-btn" class="btn btn-primary">Send</button>
+    </form>
+  </div>
+</body>
+</html>

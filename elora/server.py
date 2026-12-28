@@ -1,0 +1,575 @@
+"""Hardened loopback-only HTTP chat server with strict CSP and bounded sessions."""
+
+from __future__ import annotations
+
+import hmac
+import html
+import json
+import re
+import secrets
+import select
+import socket
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Callable
+from urllib.parse import urlsplit
+
+from elora.config import Policy, ServerLimits
+from elora.persona import build_system_prompt
+from elora.router import RequestPolicy, Router, redact_secrets
+
+CSP_HEADER = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+    "img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+TOKEN_PLACEHOLDER = "__ELORA_TOKEN__"
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_STATIC_ALLOWLIST: dict[str, tuple[str, str]] = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+}
+_DEFAULT_UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+
+
+def _messages_byte_size(messages: list[dict]) -> int:
+    return sum(len(str(m.get("content", "")).encode("utf-8")) for m in messages)
+
+
+@dataclass
+class _Session:
+    last_used: float
+    messages: list[dict] = field(default_factory=list)
+
+
+class SessionStore:
+    """Thread-safe LRU session store with idle TTL and turn/byte caps."""
+
+    def __init__(
+        self,
+        *,
+        max_sessions: int,
+        idle_ttl_s: int,
+        max_history_turns: int,
+        max_history_bytes: int,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.max_sessions = max(1, int(max_sessions))
+        self.idle_ttl_s = max(1, int(idle_ttl_s))
+        self.max_history_turns = max(1, int(max_history_turns))
+        self.max_history_bytes = max(1, int(max_history_bytes))
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._sessions: OrderedDict[str, _Session] = OrderedDict()
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [sid for sid, sess in self._sessions.items() if now - sess.last_used >= self.idle_ttl_s]
+        for sid in expired:
+            self._sessions.pop(sid, None)
+
+    def _trim_locked(self, sess: _Session) -> None:
+        max_msgs = self.max_history_turns * 2
+        while sess.messages and (
+            len(sess.messages) > max_msgs or _messages_byte_size(sess.messages) > self.max_history_bytes
+        ):
+            if len(sess.messages) >= 2:
+                del sess.messages[:2]
+            else:
+                sess.messages.clear()
+
+    def get_history(self, session_id: str) -> list[dict]:
+        with self._lock:
+            now = self._clock()
+            self._prune_locked(now)
+            sess = self._sessions.get(session_id)
+            if sess is None:
+                return []
+            sess.last_used = now
+            self._sessions.move_to_end(session_id)
+            return [dict(m) for m in sess.messages]
+
+    def record_turn(self, session_id: str, user_text: str, assistant_text: str) -> None:
+        with self._lock:
+            now = self._clock()
+            self._prune_locked(now)
+            sess = self._sessions.get(session_id)
+            if sess is None:
+                while len(self._sessions) >= self.max_sessions:
+                    self._sessions.popitem(last=False)
+                sess = _Session(last_used=now)
+                self._sessions[session_id] = sess
+            else:
+                sess.last_used = now
+                self._sessions.move_to_end(session_id)
+            sess.messages.append({"role": "user", "content": user_text})
+            sess.messages.append({"role": "assistant", "content": assistant_text})
+            self._trim_locked(sess)
+
+    def active_count(self) -> int:
+        with self._lock:
+            self._prune_locked(self._clock())
+            return len(self._sessions)
+
+
+class _EloraRequestHandler(BaseHTTPRequestHandler):
+    server: EloraHTTPServer
+    protocol_version = "HTTP/1.1"
+
+    def setup(self) -> None:
+        self.timeout = float(self.server.limits.read_timeout_s)
+        super().setup()
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002
+        # Never log URLs, tokens, or request content.
+        return
+
+    def _send_bytes(
+        self,
+        status: int,
+        body: bytes,
+        content_type: str,
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Security-Policy", CSP_HEADER)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Connection", "close")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+        self.wfile.flush()
+        self.close_connection = True
+
+    def _send_json(
+        self,
+        status: int,
+        payload: dict,
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        self._send_bytes(status, data, "application/json; charset=utf-8", extra_headers=extra_headers)
+
+    def _check_host(self) -> bool:
+        hosts = self.headers.get_all("Host")
+        if not hosts or len(hosts) != 1:
+            return False
+        return hosts[0] == self.server.expected_host
+
+    def _check_api_auth(self, *, require_origin: bool) -> bool:
+        origins = self.headers.get_all("Origin") or []
+        if require_origin:
+            if len(origins) != 1 or origins[0] != self.server.expected_origin:
+                return False
+        elif origins:
+            if len(origins) != 1 or origins[0] != self.server.expected_origin:
+                return False
+
+        clients = self.headers.get_all("X-Elora-Client") or []
+        if len(clients) != 1 or clients[0] != "ui":
+            return False
+
+        tokens = self.headers.get_all("X-Elora-Token") or []
+        if len(tokens) != 1:
+            return False
+        return hmac.compare_digest(
+            tokens[0].encode("utf-8"),
+            self.server.token.encode("utf-8"),
+        )
+
+    def _reject_host(self) -> None:
+        self._send_json(403, {"ok": False, "error_code": "forbidden_host"})
+
+    def _reject_auth(self) -> None:
+        self._send_json(403, {"ok": False, "error_code": "forbidden"})
+
+    def _reject_method(self, allow: str = "GET, POST") -> None:
+        if not self._check_host():
+            self._reject_host()
+            return
+        self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": allow})
+
+    def _route_path(self) -> str:
+        return urlsplit(self.path).path
+
+    def _read_body_bounded(self, *, allow_empty: bool = False) -> tuple[bytes | None, int | None]:
+        if self.headers.get_all("Transfer-Encoding"):
+            return None, 400
+        lengths = self.headers.get_all("Content-Length") or []
+        if not lengths:
+            return (b"", None) if allow_empty else (None, 400)
+        if len(lengths) != 1:
+            return None, 400
+        try:
+            length = int(lengths[0])
+        except ValueError:
+            return None, 400
+        if length < 0:
+            return None, 400
+        if length > self.server.limits.max_body_bytes:
+            return None, 413
+        if length == 0:
+            return (b"", None) if allow_empty else (None, 400)
+        try:
+            raw = self.rfile.read(length)
+        except (TimeoutError, OSError):
+            return None, 400
+        if len(raw) != length:
+            return None, 400
+        return raw, None
+
+    def do_GET(self) -> None:  # noqa: N802
+        if not self._check_host():
+            self._reject_host()
+            return
+
+        path = self._route_path()
+        if path in _STATIC_ALLOWLIST:
+            _, ctype = _STATIC_ALLOWLIST[path]
+            body = self.server.static_assets[path]
+            self._send_bytes(200, body, ctype)
+            return
+
+        if path == "/api/status":
+            if not self._check_api_auth(require_origin=False):
+                self._reject_auth()
+                return
+            self._handle_status()
+            return
+
+        if path in ("/api/chat", "/api/shutdown"):
+            self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "POST"})
+            return
+
+        self._send_json(404, {"ok": False, "error_code": "not_found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        if not self._check_host():
+            self._reject_host()
+            return
+
+        path = self._route_path()
+        if path == "/api/chat":
+            if not self._check_api_auth(require_origin=True):
+                self._reject_auth()
+                return
+            self._handle_chat()
+            return
+
+        if path == "/api/shutdown":
+            if not self._check_api_auth(require_origin=True):
+                self._reject_auth()
+                return
+            self._handle_shutdown()
+            return
+
+        if path in _STATIC_ALLOWLIST or path == "/api/status":
+            self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "GET"})
+            return
+
+        self._send_json(404, {"ok": False, "error_code": "not_found"})
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self._reject_method()
+
+    def do_PUT(self) -> None:  # noqa: N802
+        self._reject_method()
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._reject_method()
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        self._reject_method()
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self._reject_method()
+
+    def do_TRACE(self) -> None:  # noqa: N802
+        self._reject_method()
+
+    def do_CONNECT(self) -> None:  # noqa: N802
+        self._reject_method()
+
+    def _handle_status(self) -> None:
+        router = self.server.router
+        lanes_summary: dict[str, list[dict]] = {}
+        for lane_name, targets in router.lanes.items():
+            lanes_summary[lane_name] = [
+                {
+                    "provider": t.provider,
+                    "model": t.model,
+                    "enabled": bool(t.enabled),
+                    "supports_tools": bool(t.supports_tools),
+                    "cooling_down": router.breaker.is_open(t.target_id),
+                }
+                for t in targets
+            ]
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "lanes": lanes_summary,
+                "cooldowns": router.breaker.active_count(),
+                "active_sessions": self.server.sessions.active_count(),
+            },
+        )
+
+    def _handle_chat(self) -> None:
+        raw, err_status = self._read_body_bounded(allow_empty=False)
+        if err_status is not None or raw is None:
+            code = "payload_too_large" if err_status == 413 else "bad_request"
+            self._send_json(err_status or 400, {"ok": False, "error_code": code})
+            return
+
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error_code": "invalid_json"})
+            return
+
+        if not isinstance(data, dict):
+            self._send_json(400, {"ok": False, "error_code": "invalid_payload"})
+            return
+
+        message = data.get("message")
+        if not isinstance(message, str) or not message.strip():
+            self._send_json(400, {"ok": False, "error_code": "invalid_message"})
+            return
+
+        default_lane = "fast" if "fast" in self.server.router.lanes else next(iter(self.server.router.lanes), "fast")
+        lane_raw = data.get("lane")
+        if lane_raw is None or lane_raw == "":
+            lane = default_lane
+        elif isinstance(lane_raw, str) and lane_raw in self.server.router.lanes:
+            lane = lane_raw
+        else:
+            self._send_json(400, {"ok": False, "error_code": "invalid_lane"})
+            return
+
+        no_memory_raw = data.get("no_memory", False)
+        if not isinstance(no_memory_raw, bool):
+            self._send_json(400, {"ok": False, "error_code": "invalid_no_memory"})
+            return
+        no_memory = no_memory_raw
+
+        sid_raw = data.get("session_id")
+        if sid_raw is None or sid_raw == "":
+            session_id = secrets.token_urlsafe(16)
+        elif isinstance(sid_raw, str) and _SESSION_ID_RE.match(sid_raw):
+            session_id = sid_raw
+        else:
+            self._send_json(400, {"ok": False, "error_code": "invalid_session_id"})
+            return
+
+        try:
+            system_prompt = build_system_prompt(
+                self.server.persona_path,
+                profile_path=self.server.profile_path,
+                include_memory=not no_memory,
+            )
+            messages: list[dict] = []
+            if system_prompt:
+                messages.append({"role": "system", "content": system_prompt})
+            if not no_memory:
+                messages.extend(self.server.sessions.get_history(session_id))
+            messages.append({"role": "user", "content": message})
+
+            base_rp = self.server.request_policy
+            if no_memory:
+                cats = frozenset(c for c in base_rp.allowed_data_categories if c != "memory") or frozenset({"chat"})
+                req_policy = RequestPolicy(approved_providers=base_rp.approved_providers, allowed_data_categories=cats)
+            else:
+                req_policy = base_rp
+
+            result = self.server.router.ask(messages, lane, req_policy)
+            safe_text = redact_secrets(result.text)
+            if result.ok and not no_memory:
+                self.server.sessions.record_turn(session_id, message, safe_text)
+
+            self._send_json(
+                200,
+                {
+                    "ok": bool(result.ok),
+                    "text": safe_text,
+                    "provider": str(result.provider),
+                    "model": str(result.model),
+                    "outcome": redact_secrets(result.outcome),
+                    "latency_ms": int(result.latency_ms),
+                    "fallback_from": [redact_secrets(item) for item in result.fallback_from],
+                    "error_code": redact_secrets(result.error_code),
+                    "session_id": session_id,
+                },
+            )
+        except Exception:
+            self._send_json(500, {"ok": False, "error_code": "internal_error"})
+
+    def _handle_shutdown(self) -> None:
+        _, err_status = self._read_body_bounded(allow_empty=True)
+        if err_status is not None:
+            code = "payload_too_large" if err_status == 413 else "bad_request"
+            self._send_json(err_status, {"ok": False, "error_code": code})
+            return
+        self._send_json(200, {"ok": True, "outcome": "shutting_down"})
+        threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+
+class EloraHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        *,
+        router: Router,
+        policy: Policy,
+        request_policy: RequestPolicy,
+        persona_path: Path,
+        profile_path: Path | None,
+        static_assets: dict[str, bytes],
+        token: str,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.router = router
+        self.policy = policy
+        self.limits: ServerLimits = policy.server_limits
+        self.request_policy = request_policy
+        self.persona_path = Path(persona_path)
+        self.profile_path = Path(profile_path) if profile_path is not None else None
+        self.static_assets = static_assets
+        self.token = token
+        self._thread_sem = threading.BoundedSemaphore(max(1, int(self.limits.max_threads)))
+        self.sessions = SessionStore(
+            max_sessions=self.limits.max_sessions,
+            idle_ttl_s=self.limits.session_idle_ttl_s,
+            max_history_turns=self.limits.max_history_turns,
+            max_history_bytes=self.limits.max_history_bytes,
+            clock=clock,
+        )
+        super().__init__(server_address, _EloraRequestHandler)
+
+    @property
+    def active_port(self) -> int:
+        return int(self.server_address[1])
+
+    @property
+    def expected_host(self) -> str:
+        return f"127.0.0.1:{self.active_port}"
+
+    @property
+    def expected_origin(self) -> str:
+        return f"http://127.0.0.1:{self.active_port}"
+
+    def _send_busy_503(self, request) -> None:
+        payload = b'{"ok":false,"error_code":"server_busy"}'
+        raw = (
+            b"HTTP/1.1 503 Service Unavailable\r\n"
+            b"Content-Type: application/json; charset=utf-8\r\n"
+            + f"Content-Length: {len(payload)}\r\n".encode("ascii")
+            + f"Content-Security-Policy: {CSP_HEADER}\r\n".encode("ascii")
+            + b"X-Content-Type-Options: nosniff\r\n"
+            + b"Cache-Control: no-store\r\n"
+            + b"Referrer-Policy: no-referrer\r\n"
+            + b"Connection: close\r\n\r\n"
+            + payload
+        )
+        try:
+            request.settimeout(1.0)
+            request.sendall(raw)
+            request.shutdown(socket.SHUT_WR)
+            # Briefly drain request bytes / wait for peer FIN so Windows does not emit TCP RST.
+            deadline = time.monotonic() + 0.15
+            drained = 0
+            while drained < 16384:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                ready, _, _ = select.select([request], [], [], remaining)
+                if not ready:
+                    break
+                chunk = request.recv(4096)
+                if not chunk:
+                    break
+                drained += len(chunk)
+        except OSError:
+            pass
+        finally:
+            self.close_request(request)
+
+    def _run_guarded(self, request, client_address) -> None:
+        try:
+            self.process_request_thread(request, client_address)
+        finally:
+            self._thread_sem.release()
+
+    def process_request(self, request, client_address) -> None:
+        if not self._thread_sem.acquire(blocking=False):
+            self._send_busy_503(request)
+            return
+        t = threading.Thread(
+            target=self._run_guarded,
+            args=(request, client_address),
+            daemon=self.daemon_threads,
+        )
+        try:
+            t.start()
+        except Exception:
+            self._thread_sem.release()
+            self.shutdown_request(request)
+
+
+def _load_static_assets(ui_dir: Path, token: str) -> dict[str, bytes]:
+    assets: dict[str, bytes] = {}
+    escaped_token = html.escape(token, quote=True)
+    for route, (filename, _) in _STATIC_ALLOWLIST.items():
+        path = ui_dir / filename
+        raw = path.read_bytes()
+        if route == "/":
+            text = raw.decode("utf-8")
+            if TOKEN_PLACEHOLDER not in text:
+                raise ValueError(f"index.html missing {TOKEN_PLACEHOLDER} placeholder")
+            raw = text.replace(TOKEN_PLACEHOLDER, escaped_token, 1).encode("utf-8")
+        assets[route] = raw
+    return assets
+
+
+def create_server(
+    router: Router,
+    policy: Policy,
+    request_policy: RequestPolicy,
+    persona_path: Path,
+    profile_path: Path | None = None,
+    ui_dir: Path | None = None,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+) -> tuple[EloraHTTPServer, str]:
+    """Create a hardened loopback-only ELORA web chat server and its per-launch token."""
+    if host != "127.0.0.1":
+        raise ValueError(f"Refusing non-loopback bind host {host!r}; only '127.0.0.1' is allowed")
+    target_ui_dir = _DEFAULT_UI_DIR if ui_dir is None else Path(ui_dir)
+    token = secrets.token_urlsafe(32)
+    assets = _load_static_assets(target_ui_dir, token)
+    server = EloraHTTPServer(
+        ("127.0.0.1", int(port)),
+        router=router,
+        policy=policy,
+        request_policy=request_policy,
+        persona_path=persona_path,
+        profile_path=profile_path,
+        static_assets=assets,
+        token=token,
+        clock=clock,
+    )
+    return server, token
