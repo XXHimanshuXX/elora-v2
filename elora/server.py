@@ -149,6 +149,21 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
         self.wfile.flush()
         self.close_connection = True
+        if status >= 400 and self.command in ("POST", "PUT", "PATCH", "DELETE"):
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                deadline = time.monotonic() + 0.15
+                drained = 0
+                while drained < 16384 and time.monotonic() < deadline:
+                    rlist, _, _ = select.select([self.connection], [], [], max(0.0, deadline - time.monotonic()))
+                    if not rlist:
+                        break
+                    chunk = self.connection.recv(4096)
+                    if not chunk:
+                        break
+                    drained += len(chunk)
+            except OSError:
+                pass
 
     def _send_json(
         self,
