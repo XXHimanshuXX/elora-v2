@@ -132,6 +132,33 @@ class GoalQueue:
                     return dict(g)
         return None
 
+    def refresh(self) -> int:
+        """Merge goals added by other processes (e.g. ``elora.py daemon add``).
+
+        Only IDs not already known are merged, so in-process state updates are
+        never overwritten. Returns the number of goals added.
+        """
+        with self._lock:
+            if not self.path.is_file():
+                return 0
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return 0
+            goals = raw.get("goals") if isinstance(raw, dict) else None
+            if not isinstance(goals, list):
+                return 0
+            known = {g.get("id") for g in self._goals}
+            added = 0
+            for g in goals:
+                if not isinstance(g, dict) or g.get("id") in known:
+                    continue
+                if g.get("status") not in GOAL_STATES:
+                    continue
+                self._goals.append(g)
+                added += 1
+            return added
+
     def next_queued(self) -> dict[str, Any] | None:
         with self._lock:
             for g in self._goals:
@@ -283,6 +310,8 @@ class Daemon:
         """
         perception = self._perceive(perceive, self.cycles)
         extra: dict[str, Any] = {"perception": perception} if perception is not None else {}
+        # Pick up goals queued by another process (daemon add) before choosing work.
+        self.queue.refresh()
         goal = self.queue.next_queued()
         if goal is None:
             self.cycles += 1
@@ -369,13 +398,17 @@ def make_goal_executor(router, registry, policy, request_policy, system_prompt, 
             addition = learning_store.system_prompt_addition()
             if addition:
                 full_prompt = f"{system_prompt}\n\n{addition}"
+        groups = list(goal.get("hands") or [])
+        if not groups and getattr(policy, "full_authority", False) and hasattr(registry, "all_groups"):
+            # Owner full authority: goals with no explicit hands get every hand group.
+            groups = registry.all_groups()
         out = run_goal(
             goal=goal["title"],
             router=router,
             registry=registry,
             policy=policy,
             request_policy=request_policy,
-            enabled_groups=goal.get("hands") or [],
+            enabled_groups=groups,
             system_prompt=full_prompt,
             lane=goal.get("lane") or "coding",
         )

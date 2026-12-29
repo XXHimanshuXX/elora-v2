@@ -34,6 +34,25 @@ def read_file(args: dict, policy: Policy) -> dict:
     return {"ok": True, "path": str(p), "output": raw.decode("utf-8", errors="replace")}
 
 
+def list_dir(args: dict, policy: Policy) -> dict:
+    """List directory entries (name, type, size), bounded to 200 entries."""
+    p = Path(_require_str(args, "path")).resolve()
+    if not p.is_dir():
+        return {"ok": False, "error": "not_a_directory"}
+    try:
+        children = sorted(p.iterdir(), key=lambda c: (not c.is_dir(), c.name.lower()))
+    except OSError as exc:
+        return {"ok": False, "error": type(exc).__name__}
+    entries = []
+    for child in children[:200]:
+        try:
+            st = child.stat()
+            entries.append({"name": child.name, "type": "dir" if child.is_dir() else "file", "size": int(st.st_size)})
+        except OSError:
+            entries.append({"name": child.name, "type": "unknown", "size": 0})
+    return {"ok": True, "path": str(p), "count": len(children), "entries": entries, "output": ", ".join(e["name"] for e in entries)}
+
+
 def write_file(args: dict, policy: Policy) -> dict:
     """Atomic mkstemp-and-replace inside writable_roots.
 

@@ -232,6 +232,23 @@ class DaemonTests(unittest.TestCase):
         self.assertIn("queue", data)
         self.assertIn("cycles", data)
 
+    def test_goal_added_by_another_process_is_picked_up(self) -> None:
+        # The running daemon holds its own in-memory queue; a separate CLI adds a goal on disk.
+        other = GoalQueue(self.dir / "goals.json")
+        added = other.enqueue("queued from another process")
+        out = self.daemon.run_once(lambda goal: {"status": "done", "text": "picked up"})
+        self.assertEqual(out["outcome"], "done")
+        self.assertEqual(out["goal"]["id"], added["id"])
+        self.assertEqual(self.queue.get(added["id"])["status"], "done")
+
+    def test_refresh_does_not_overwrite_in_process_state(self) -> None:
+        g = self.queue.enqueue("local goal")
+        # An outside writer rewrites the file with stale content for the same goal id.
+        stale = {"version": 1, "goals": [{**g, "status": "queued", "title": "tampered"}]}
+        (self.dir / "goals.json").write_text(json.dumps(stale), encoding="utf-8")
+        self.assertEqual(self.queue.refresh(), 0)
+        self.assertEqual(self.queue.get(g["id"])["title"], "local goal")
+
 
 if __name__ == "__main__":
     unittest.main()

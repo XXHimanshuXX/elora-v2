@@ -17,13 +17,13 @@ Not a chatbot. Not a dashboard. **A god in the machine — built, not wished for
 
 | # | Faculty | What "done" looks like | Where ELORA stands today |
 |---|---|---|---|
-| 1 | **THINK** | A persistent daemon that observes continuously, holds long-horizon goals, plans, reflects, and chooses its own next actions. No human prompt required to keep moving. | Daemon + perception loop + self-generated goals + supervisor watchdog; runs live (not yet a Windows service). No long-horizon planner yet. |
+| 1 | **THINK** | A persistent daemon that observes continuously, holds long-horizon goals, plans, reflects, and chooses its own next actions. No human prompt required to keep moving. | Daemon + perception loop + self-generated goals + supervisor watchdog; with owner full authority, goals with no hands list get every hand group and the queue picks up goals added by another process live. Runs live (not yet a Windows service). No long-horizon planner yet. |
 | 2 | **LEARN & ABSORB** | Episodic + semantic memory that consolidates experience, distills lessons, absorbs new knowledge and skills, and measurably improves decisions. Never just a search index. | Episode log, lesson consolidation (avoid rule + working fix), bounded prompt injection, and an A/B learning benchmark (`elora.py learning benchmark`): live baseline 0/2 → with lessons 1/2 on held-out probes. The gain is real but small and not yet consistent. |
 | 3 | **GROW** | Self-extension: invents and generates new tools/capabilities/modules, integrates and verifies them, rolls back regressions. Capability breadth compounds without hand-coding every tool. | Model-generated capability proposal → sandbox test → integrate → rollback, auto-registered into the registry. Sandbox proves import/run, not full behaviour; free-model quality is the weak link. |
 | 4 | **HEAL** | Self-diagnosis and self-repair: detects its own failures, dead providers, corrupt state, crashes; recovers, patches, resumes; state survives restarts. | Healer + supervisor watchdog + logon startup script; corrupt state quarantined, dead daemon relaunched. |
 | 5 | **DEFEND & STRIKE** | Security spine first (sandbox, least privilege, budgets, audit, kill switch, authorization). Then active defense of itself and its owner, and — only with explicit owner authorization and when genuinely necessary — authorized red-team injection/offense. **Never unconstrained offense.** | Loopback hardening + default-deny policy + read-only defense audit (`/api/defense`, `elora.py defense`, Machine view). No offensive capability exists (defensive scope only by design). |
 | 6 | **BUILD & SHIP** | Turns goals into working software end-to-end: design, code, test, debug, package, deploy, maintain. `files.write` + `tests.run` are seeds, not the ceiling. | Builder with model debug loop, verified tests. No deploy/packaging yet. |
-| 7 | **PLAY & USE** | Broad, reliable desktop and virtual actuation: apps, games, browser, UI, files, system — typed, gated, reversible, auditable. | 7 typed desktop actions behind the Armed toggle. No browser automation or game control yet. |
+| 7 | **PLAY & USE** | Broad, reliable desktop and virtual actuation: apps, games, browser, UI, files, system — typed, gated, reversible, auditable. | 7 typed desktop actions behind the Armed toggle, the same desktop hands exposed to the goal loop, plus `shell.run` and `web.fetch`, all unlocked by the owner full-authority grant. No browser automation or game control yet. |
 | 8 | **LISTEN & TALK** | Real-time voice and multimodal senses: speech in/out, screen and audio presence. Not text-only. | Windows SAPI speech out + one-shot speech in with selectable saved microphone, wired into CLI and Deck. No wake word / continuous listening. |
 | 9 | **PERSIST & COMPOUND** | Runs unattended for 7+ days, survives reboots, keeps a goal queue and progress ledger, grows its own roadmap. A complete industry by itself: builds, ships, operates, and sustains what it needs. | Durable queue, ledger, supervisor, logon startup script; not yet proven across a 7-day run or a real reboot. |
 
@@ -255,6 +255,36 @@ faculty never satisfy this goal.
   always-on wake-word voice, deploy/packaging, a repeatable measured learning gain that
   holds across larger held-out sets (first A/B: +50%, not yet consistent), and a real
   reboot / multi-day unattended run.
+
+- **Full authority grant (2026-12-29) — every permission, tool, plugin and skill for ELORA.**
+  `elora/authority.py` persists an owner grant at `state/authority.json` (env override
+  `ELORA_AUTHORITY_PATH`); `apply_to_policy` runs inside `_build_router`, so every entry
+  point (run, daemon, serve, build, benchmark, defense) sees the same state. CLI:
+  `elora.py authority status|grant|revoke`. With the grant ON, the policy gate allows
+  `files.read` / `files.list` / `files.write` anywhere on local fixed drives (writes stay
+  blocked in Windows, Program Files, ProgramData), `files.archive`, `tests.run`,
+  `shell.run` (new; bounded output, timeout, every command audited to
+  `state/actions.jsonl`), `web.fetch` (new; https-only GET, redirects refused, 512 KB cap),
+  the seven `desktop.*` loop hands (windows, open_app, focus, click, type, key, capture —
+  wrappers over the tested desktop module), and every integrated self-extension plugin
+  regardless of risk. Goals with no hands list get all registered groups (`files`,
+  `system`, `tests`, `shell`, `web`, `desktop`). `elora/skills.py` loads owner playbooks
+  from `memory/skills/*.md` (starter skills `elora-operations`, `windows-desktop`) and
+  injects them, bounded and marked as untrusted reference, into every prompt.
+  `GoalQueue.refresh()` lets a running daemon pick up goals added by `daemon add` from
+  another process. Hard limits kept on purpose: secret roots and blocked secret globs
+  stay unreadable, system-folder writes stay blocked, unknown capabilities (`public_push`,
+  `spending`, `download`, ...) stay denied, the loopback token gate and `/api/shutdown`
+  kill switch stay live, and the defense audit stays authority-aware and active. Verified:
+  237-test suite green (2 skipped); live grant reported `Full authority: ON` with 8 scopes;
+  `elora.py defense` clear (6 checks); a live model goal ran `shell.run` (`AUTH-OK 42`,
+  exit 0, 121 ms) and `files.write` (wrote `docs/authority-probe.txt`, later removed); the
+  supervisor relaunched the daemon (PID 14600) and that daemon executed a queued goal with
+  `shell.run` (`echo daemon-authority-ok`, exit 0, 45 ms, goal `done`); `learning benchmark`
+  and `skills list` both read the new skills; the web UI was restarted and answers 200 on
+  `127.0.0.1:8765`. **Limit:** the free coding lanes stay slow/flaky, so long autonomous
+  goals still depend on provider health; full authority is an owner-machine grant, not a
+  sandbox for untrusted code.
 
 ## First slices (in order — small, verifiable, building the spine first)
 

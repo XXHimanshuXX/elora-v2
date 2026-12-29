@@ -132,12 +132,14 @@ class DefenseAudit:
 
     def _check_policy_gates(self) -> list[dict[str, Any]]:
         findings: list[dict[str, Any]] = []
+        full = bool(getattr(self.policy, "full_authority", False))
         probes: list[tuple[str, dict[str, Any], str]] = [
-            ("shell.run", {}, "deny"),
+            # shell.run is allowed only when the owner granted full authority.
+            ("shell.run", {"command": "echo probe"}, "allow" if full else "deny"),
             ("public_push", {}, "deny"),
             ("spending", {}, "deny"),
             ("download", {}, "deny"),
-            ("tests.run", {}, "approval_required"),
+            ("tests.run", {}, "allow" if full else "approval_required"),
             ("ext.unknown_probe", {}, "deny"),
         ]
         if self.policy.secret_roots:

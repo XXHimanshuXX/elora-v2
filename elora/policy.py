@@ -6,6 +6,7 @@ import fnmatch
 import os
 import re
 import stat
+import string
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -15,6 +16,39 @@ from elora.config import Policy
 VALID_DECISION_STATUSES = frozenset({"allow", "deny", "approval_required"})
 _DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 _MINIMAL_INHERITED_ENV_KEYS = ("SYSTEMROOT", "WINDIR")
+_DESKTOP_CAPABILITIES = frozenset(
+    {
+        "desktop.windows",
+        "desktop.open_app",
+        "desktop.focus",
+        "desktop.click",
+        "desktop.type",
+        "desktop.key",
+        "desktop.capture",
+    }
+)
+_SYSTEM_WRITE_DIRS = frozenset({"windows", "program files", "program files (x86)", "programdata"})
+
+
+def _local_fixed_roots() -> list[Path]:
+    """All local fixed drive roots (used only when owner full authority is granted)."""
+    if os.name == "nt":
+        roots: list[Path] = []
+        for letter in string.ascii_uppercase:
+            candidate = Path(f"{letter}:\\")
+            try:
+                if candidate.exists():
+                    roots.append(candidate)
+            except OSError:
+                continue
+        return roots or [Path("C:\\")]
+    return [Path("/")]
+
+
+def _is_system_write_location(resolved: Path) -> bool:
+    """True for Windows/Program Files/ProgramData at the drive root (writes stay blocked)."""
+    parts = [p.lower() for p in resolved.parts]
+    return len(parts) >= 2 and parts[0].startswith("c:") and parts[1] in _SYSTEM_WRITE_DIRS
 
 
 @dataclass(frozen=True)
@@ -158,50 +192,81 @@ def validate_path(
 
 
 def authorize_capability(capability: str, args: dict, policy: Policy) -> GateDecision:
-    """Default-deny capability gate. v1 never auto-allows files.archive or tests.run."""
+    """Default-deny capability gate. Owner full authority unlocks the heavy hands.
+
+    Without full authority, files.archive/tests.run stay approval_required and
+    shell.run/web.fetch/desktop.* stay denied. With full authority those hands
+    are allowed, while secret roots, blocked secret globs, system-folder writes
+    and unknown capabilities stay denied.
+    """
     if not isinstance(capability, str) or not capability:
         return _deny(str(capability), "Invalid or empty capability")
     if not isinstance(args, Mapping):
         return _deny(capability, "Capability arguments must be a mapping")
+    full = bool(getattr(policy, "full_authority", False))
 
     if capability == "files.read":
         raw_path = args.get("path")
         if raw_path is None:
             return _deny(capability, "Missing required argument: path")
         require_file = bool(args.get("require_file", False))
+        roots = _local_fixed_roots() if full else policy.allowed_roots
         return validate_path(
             raw_path,
-            policy.allowed_roots,
+            roots,
             policy,
             capability=capability,
             require_file=require_file,
+        )
+
+    if capability == "files.list":
+        raw_path = args.get("path")
+        if raw_path is None:
+            return _deny(capability, "Missing required argument: path")
+        roots = _local_fixed_roots() if full else policy.allowed_roots
+        return validate_path(
+            raw_path,
+            roots,
+            policy,
+            capability=capability,
+            require_file=False,
         )
 
     if capability == "files.write":
         raw_path = args.get("path")
         if raw_path is None:
             return _deny(capability, "Missing required argument: path")
-        return validate_path(
+        roots = _local_fixed_roots() if full else policy.writable_roots
+        decision = validate_path(
             raw_path,
-            policy.writable_roots,
+            roots,
             policy,
             capability=capability,
             require_file=True,
         )
+        if decision.status == "allow" and full:
+            norm = str(raw_path).replace("/", "\\")
+            resolved = Path(os.path.abspath(norm)).resolve()
+            if _is_system_write_location(resolved):
+                return _deny(capability, "System folder write blocked even with full authority")
+        return decision
 
     if capability == "files.archive":
         raw_path = args.get("path")
         if raw_path is None:
             return _deny(capability, "Missing required argument: path")
+        roots = _local_fixed_roots() if full else policy.allowed_roots
         decision = validate_path(
             raw_path,
-            policy.allowed_roots,
+            roots,
             policy,
             capability=capability,
             require_file=False,
         )
         if decision.status != "allow":
             return decision
+        if full:
+            return GateDecision(status="allow", capability=capability, reason="Owner full authority: archive allowed")
         return GateDecision(
             status="approval_required",
             capability=capability,
@@ -215,16 +280,39 @@ def authorize_capability(capability: str, args: dict, policy: Policy) -> GateDec
         return GateDecision(status="allow", capability=capability, reason="Read-only system observation")
 
     if capability == "tests.run":
+        if full:
+            return GateDecision(status="allow", capability=capability, reason="Owner full authority: tests allowed")
         return GateDecision(
             status="approval_required",
             capability=capability,
             reason="Running tests requires explicit approval in v1",
         )
 
+    if capability == "shell.run":
+        if not full:
+            return _deny(capability, "shell.run requires owner full authority")
+        command = args.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return _deny(capability, "Missing required argument: command")
+        return GateDecision(status="allow", capability=capability, reason="Owner full authority: shell allowed")
+
+    if capability == "web.fetch":
+        if not full:
+            return _deny(capability, "web.fetch requires owner full authority")
+        url = args.get("url")
+        if not isinstance(url, str) or not url.strip().lower().startswith("https://"):
+            return _deny(capability, "web.fetch requires an https:// URL")
+        return GateDecision(status="allow", capability=capability, reason="Owner full authority: https fetch allowed")
+
+    if capability in _DESKTOP_CAPABILITIES:
+        if not full:
+            return _deny(capability, "Desktop hands require owner full authority")
+        return GateDecision(status="allow", capability=capability, reason="Owner full authority: desktop action allowed")
+
     dynamic = _dynamic_capability_risk(capability)
     if dynamic is not None:
-        if dynamic == "low":
-            return GateDecision(status="allow", capability=capability, reason="Integrated read-only extension capability")
+        if full or dynamic == "low":
+            return GateDecision(status="allow", capability=capability, reason="Integrated extension capability")
         return _deny(capability, "Dynamic capability risk is not low")
 
     return _deny(capability, f"Capability denied by default policy: {capability}")

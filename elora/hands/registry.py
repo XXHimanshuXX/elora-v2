@@ -95,6 +95,14 @@ class HandRegistry:
                 added.append(capability)
         return added
 
+    def all_groups(self) -> list[str]:
+        """Every hand group currently registered, in registration order."""
+        groups: list[str] = []
+        for spec in self._specs.values():
+            if spec.group not in groups:
+                groups.append(spec.group)
+        return groups
+
     def schemas_for(self, groups: list[str] | tuple[str, ...]) -> list[dict[str, Any]]:
         if not groups:
             return []
@@ -184,6 +192,24 @@ def build_default_registry() -> HandRegistry:
                 },
             ),
             ToolSpec(
+                capability="files.list",
+                group="files",
+                risk="low",
+                module_path="elora.hands.files",
+                func_name="list_dir",
+                required_args=("path",),
+                schema={
+                    "name": "files.list",
+                    "description": "List files and folders in a directory (name, type, size).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                        "required": ["path"],
+                        "additionalProperties": False,
+                    },
+                },
+            ),
+            ToolSpec(
                 capability="files.write",
                 group="files",
                 risk="low",
@@ -256,6 +282,166 @@ def build_default_registry() -> HandRegistry:
                         "required": ["start_dir"],
                         "additionalProperties": False,
                     },
+                },
+            ),
+            ToolSpec(
+                capability="shell.run",
+                group="shell",
+                risk="high",
+                module_path="elora.hands.shell",
+                func_name="run_shell",
+                required_args=("command",),
+                schema={
+                    "name": "shell.run",
+                    "description": "Run a shell command on this PC and return its output (requires owner full authority; audited).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "command": {"type": "string"},
+                            "cwd": {"type": "string"},
+                            "timeout_s": {"type": "number"},
+                        },
+                        "required": ["command"],
+                        "additionalProperties": False,
+                    },
+                },
+            ),
+            ToolSpec(
+                capability="web.fetch",
+                group="web",
+                risk="medium",
+                module_path="elora.hands.web",
+                func_name="fetch_url",
+                required_args=("url",),
+                schema={
+                    "name": "web.fetch",
+                    "description": "Fetch one https:// URL (GET) and return bounded text (requires owner full authority).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string"},
+                            "max_chars": {"type": "integer"},
+                        },
+                        "required": ["url"],
+                        "additionalProperties": False,
+                    },
+                },
+            ),
+            ToolSpec(
+                capability="desktop.windows",
+                group="desktop",
+                risk="medium",
+                module_path="elora.hands.desktop_hands",
+                func_name="windows_list",
+                schema={
+                    "name": "desktop.windows",
+                    "description": "List visible desktop windows (pid, process, title).",
+                    "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+                },
+            ),
+            ToolSpec(
+                capability="desktop.open_app",
+                group="desktop",
+                risk="medium",
+                module_path="elora.hands.desktop_hands",
+                func_name="open_app",
+                required_args=("target",),
+                schema={
+                    "name": "desktop.open_app",
+                    "description": "Open a desktop app by shortcut name (notepad, calc, chrome...) or .exe/.lnk path.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"target": {"type": "string"}},
+                        "required": ["target"],
+                        "additionalProperties": False,
+                    },
+                },
+            ),
+            ToolSpec(
+                capability="desktop.focus",
+                group="desktop",
+                risk="medium",
+                module_path="elora.hands.desktop_hands",
+                func_name="focus_window",
+                schema={
+                    "name": "desktop.focus",
+                    "description": "Bring a window to the foreground by pid or title substring.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"pid": {"type": "integer"}, "title": {"type": "string"}},
+                        "additionalProperties": False,
+                    },
+                },
+            ),
+            ToolSpec(
+                capability="desktop.click",
+                group="desktop",
+                risk="medium",
+                module_path="elora.hands.desktop_hands",
+                func_name="click",
+                required_args=("x", "y"),
+                schema={
+                    "name": "desktop.click",
+                    "description": "Click at screen coordinates x, y (button left/right, optional double).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "x": {"type": "integer"},
+                            "y": {"type": "integer"},
+                            "button": {"type": "string", "enum": ["left", "right"]},
+                            "double": {"type": "boolean"},
+                        },
+                        "required": ["x", "y"],
+                        "additionalProperties": False,
+                    },
+                },
+            ),
+            ToolSpec(
+                capability="desktop.type",
+                group="desktop",
+                risk="medium",
+                module_path="elora.hands.desktop_hands",
+                func_name="type_text",
+                required_args=("text",),
+                schema={
+                    "name": "desktop.type",
+                    "description": "Type literal text into the focused window (optional enter).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"text": {"type": "string"}, "enter": {"type": "boolean"}},
+                        "required": ["text"],
+                        "additionalProperties": False,
+                    },
+                },
+            ),
+            ToolSpec(
+                capability="desktop.key",
+                group="desktop",
+                risk="medium",
+                module_path="elora.hands.desktop_hands",
+                func_name="press_key",
+                required_args=("key",),
+                schema={
+                    "name": "desktop.key",
+                    "description": "Send one allowlisted key or hotkey (enter, esc, tab, alt+tab, ctrl+c, ctrl+v, ctrl+s...).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"key": {"type": "string"}},
+                        "required": ["key"],
+                        "additionalProperties": False,
+                    },
+                },
+            ),
+            ToolSpec(
+                capability="desktop.capture",
+                group="desktop",
+                risk="medium",
+                module_path="elora.hands.desktop_hands",
+                func_name="capture",
+                schema={
+                    "name": "desktop.capture",
+                    "description": "Capture the primary screen to a PNG file and return its path and size.",
+                    "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
                 },
             ),
         ]

@@ -26,6 +26,7 @@ from elora.persona import build_system_prompt
 from elora import voice as voice_mod
 from elora.defense import DefenseAudit
 from elora.router import RequestPolicy, Router, redact_secrets
+from elora.skills import skills_prompt
 
 CSP_HEADER = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -520,6 +521,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             system_prompt = build_system_prompt(
                 self.server.persona_path,
                 profile_path=self.server.profile_path,
+                skill_text=skills_prompt(self.server.persona_path.parent / "skills"),
                 include_memory=not no_memory,
             )
             messages: list[dict] = []

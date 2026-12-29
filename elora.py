@@ -56,12 +56,23 @@ def _free_ram_mb() -> tuple[float | None, float | None]:
     return None, None
 
 
+def _skills_text() -> str:
+    from elora.skills import skills_prompt
+
+    try:
+        return skills_prompt(MEMORY_DIR / "skills")
+    except OSError:
+        return ""
+
+
 def _build_router():
+    from elora.authority import apply_to_policy
     from elora.config import load_lanes, load_policy
     from elora.router import CircuitBreaker, MetadataLedger, Router
 
     lanes = load_lanes(LANES_PATH)
-    policy = load_policy(POLICY_PATH)
+    # Apply the persisted owner grant (state/authority.json) to the policy.
+    policy = apply_to_policy(load_policy(POLICY_PATH))
     breaker = CircuitBreaker(policy.cooldown_s, policy.max_cooldown_s, state_path=COOLDOWNS_PATH)
     ledger = MetadataLedger(LEDGER_PATH, policy.ledger_max_bytes, policy.ledger_max_backups)
     return Router(lanes, policy, ledger=ledger, breaker=breaker), lanes, policy, breaker
@@ -148,7 +159,9 @@ def _cmd_ask(args) -> int:
     rp = _request_policy(lanes, args.lane, approved, include_mem)
     if not _print_eligible(router, args.lane, rp):
         return 2
-    sys_prompt = build_system_prompt(PERSONA_PATH, PROFILE_PATH if include_mem else None, include_memory=include_mem)
+    sys_prompt = build_system_prompt(
+        PERSONA_PATH, PROFILE_PATH if include_mem else None, skill_text=_skills_text(), include_memory=include_mem
+    )
     messages = [{"role": "system", "content": sys_prompt}, {"role": "user", "content": args.prompt}]
     res = router.ask(messages, lane=args.lane, request_policy=rp)
     if not res.ok:
@@ -195,7 +208,9 @@ def _cmd_chat(args) -> int:
         rp = _request_policy(lanes, lane, None, include_mem)
         if not _print_eligible(router, lane, rp):
             continue
-        sys_prompt = build_system_prompt(PERSONA_PATH, PROFILE_PATH if include_mem else None, include_memory=include_mem)
+        sys_prompt = build_system_prompt(
+            PERSONA_PATH, PROFILE_PATH if include_mem else None, skill_text=_skills_text(), include_memory=include_mem
+        )
         messages = [{"role": "system", "content": sys_prompt}, *history, {"role": "user", "content": user_text}]
         res = router.ask(messages, lane=lane, request_policy=rp)
         if not res.ok:
@@ -273,15 +288,24 @@ def _cmd_run(args) -> int:
     from elora.persona import build_system_prompt
 
     router, lanes, policy, _breaker = _build_router()
-    groups = [g.strip() for g in args.hands.split(",") if g.strip()] if args.hands else []
     rp = _request_policy(lanes, args.lane, None, include_memory=not args.no_memory)
     if not _print_eligible(router, args.lane, rp):
         return 2
     sys_prompt = build_system_prompt(
-        PERSONA_PATH, PROFILE_PATH if not args.no_memory else None, include_memory=not args.no_memory
+        PERSONA_PATH,
+        PROFILE_PATH if not args.no_memory else None,
+        skill_text=_skills_text(),
+        include_memory=not args.no_memory,
     )
     registry = build_default_registry()
     registry.load_integrated()
+    hand_arg = (args.hands or "").strip().lower()
+    if hand_arg == "all":
+        groups = registry.all_groups()
+    else:
+        groups = [g.strip() for g in args.hands.split(",") if g.strip()] if args.hands else []
+    if not groups and policy.full_authority:
+        groups = registry.all_groups()
     out = run_goal(
         goal=args.goal,
         router=router,
@@ -415,7 +439,9 @@ def _cmd_daemon(args) -> int:
         if t.enabled and t.billing_verified_at and t.data_policy_reviewed
     }
     rp = RequestPolicy(frozenset(approved), frozenset({"chat", "memory"}))
-    system_prompt = build_system_prompt(PERSONA_PATH, PROFILE_PATH, include_memory=True)
+    system_prompt = build_system_prompt(
+        PERSONA_PATH, PROFILE_PATH, skill_text=_skills_text(), include_memory=True
+    )
     learning = LearningStore(goals_path.parent)
     registry = build_default_registry()
     integrated = registry.load_integrated()
@@ -734,7 +760,9 @@ def _cmd_learning(args) -> int:
             if t.enabled and t.billing_verified_at and t.data_policy_reviewed
         }
         rp = RequestPolicy(frozenset(approved), frozenset({"chat", "memory"}))
-        base_prompt = build_system_prompt(PERSONA_PATH, PROFILE_PATH, include_memory=True)
+        base_prompt = build_system_prompt(
+            PERSONA_PATH, PROFILE_PATH, skill_text=_skills_text(), include_memory=True
+        )
         bench_root = goals_path.parent / "benchmark"
         store = LearningStore(bench_root / "state")
         report_path = goals_path.parent / "learning-benchmark.jsonl"
@@ -917,6 +945,39 @@ def _cmd_extension(args) -> int:
     return 0
 
 
+def _cmd_authority(args) -> int:
+    from elora.authority import grant, load_authority, revoke
+
+    action = args.authority_action
+    if action == "grant":
+        info = grant(granted_by="owner")
+    elif action == "revoke":
+        info = revoke()
+    else:
+        info = load_authority()
+    if info.get("granted"):
+        print(f"Full authority: ON (granted by {info.get('granted_by') or 'owner'} at ts {info.get('granted_ts')})")
+        print("Scopes: " + ", ".join(info.get("scopes") or []))
+        print("Hand groups enabled for goals: all registered groups (files, system, tests, shell, web, desktop, plugins).")
+        print("Allowed: shell.run, web.fetch, tests.run, files.archive, desktop.*, writes on local drives except system folders.")
+        print("Still blocked: secret roots, blocked secret globs, system-folder writes, unknown capabilities; kill switch stays live.")
+    else:
+        print("Full authority: OFF — default-deny gated mode (run 'authority grant' to unlock).")
+    return 0
+
+
+def _cmd_skills(args) -> int:
+    from elora.skills import list_skills
+
+    skills = list_skills(MEMORY_DIR / "skills")
+    if not skills:
+        print(f"No skills in {MEMORY_DIR / 'skills'} — add <name>.md files to teach ELORA procedures.")
+        return 0
+    for skill in skills:
+        print(f"{skill['name']} ({skill['chars']} chars): {skill['description']}")
+    return 0
+
+
 def _cmd_check(_args) -> int:
     loader = unittest.TestLoader()
     suite = loader.discover(str(ROOT / "tests"), pattern="test_*.py")
@@ -1004,6 +1065,12 @@ def main(argv: list[str] | None = None) -> int:
     p_voice.add_argument("--rate", type=int, default=0, help="Speech rate -10..10")
     p_voice.add_argument("--timeout", type=float, default=6.0, help="Listen timeout in seconds")
 
+    p_auth = sub.add_parser("authority", help="Owner full-authority grant: unlock every ELORA hand and plugin")
+    p_auth.add_argument("authority_action", choices=["status", "grant", "revoke"])
+
+    p_skills = sub.add_parser("skills", help="List owner skills from memory/skills/*.md injected into prompts")
+    p_skills.add_argument("skills_action", nargs="?", default="list", choices=["list"])
+
     p_defense = sub.add_parser("defense", help="Read-only self and host security audit (GOD Goal slice 5 / DEFEND)")
     p_defense.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
@@ -1029,6 +1096,8 @@ def main(argv: list[str] | None = None) -> int:
         "extension": _cmd_extension,
         "heal": _cmd_heal,
         "defense": _cmd_defense,
+        "authority": _cmd_authority,
+        "skills": _cmd_skills,
         "supervisor": _cmd_supervisor,
         "build": _cmd_build,
         "voice": _cmd_voice,

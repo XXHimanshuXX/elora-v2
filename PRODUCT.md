@@ -26,6 +26,8 @@ Runs locally on Windows (`elora.py serve`, loopback `127.0.0.1:8765`). Four view
 
 - Chat lanes (fast, coding, reasoning, vision) with automatic failover, cooldowns, an optional pinned model and a Stealth (no-memory) mode.
 - Hands start Locked; actions are refused until Armed and are logged in the action log.
+- Owner full authority (`elora.py authority grant`, stored in `state/authority.json`) unlocks every hand group for autonomous goals: `shell.run` (audited), `web.fetch` (https only), `tests.run`, `files.archive`, `desktop.*`, writes on local drives except system folders, and every integrated plugin. Secret roots, secret globs, system-folder writes, unknown capabilities and the kill switch stay in force.
+- Owner skills live in `memory/skills/*.md` and are injected into every prompt as bounded reference text.
 - Observatory data comes from `/api/observatory`; a failed PowerShell probe leaves process/port tables empty and is reported as `probe_error`.
 - Strict CSP: external CSS/JS only, no inline scripts, styles, event handlers or data URIs. `app.js` must not use `innerHTML`.
 - The web page is plain HTML/CSS/JS served from `ui/`. No build step.
