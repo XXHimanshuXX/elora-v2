@@ -10,7 +10,8 @@ JSONL log. ``consolidate`` distills each origin category into a lesson block
 
 ``system_prompt_addition`` renders a compact, bounded block of current lessons for
 injection into the goal executor's system prompt so future goals inherit the
-daemon's accumulated experience.
+daemon's accumulated experience. ``elora/benchmark.py`` A/B-tests whether that
+injection measurably improves held-out goal outcomes.
 
 Stdlib only. Atomic writes. No network.
 """
@@ -126,12 +127,22 @@ class LearningStore:
                     latest_summary = str(e["summary"])[:200]
                     break
 
+            # working fix: latest successful summary that followed a failure in this origin
+            fix = ""
+            saw_failure = False
+            for e in items:
+                if e.get("status") == "failed":
+                    saw_failure = True
+                elif e.get("status") == "done" and saw_failure and e.get("summary"):
+                    fix = str(e["summary"])[:200]
+
             lessons[key] = {
                 "total": total,
                 "done": done,
                 "failed": failed,
                 "success_rate": round(done / total, 2) if total else 0.0,
                 "common_error": common_error,
+                "fix": fix,
                 "latest_summary": latest_summary,
                 "updated_ts": _now(),
             }
@@ -156,7 +167,12 @@ class LearningStore:
         lessons = self.load_lessons()
         if not lessons:
             return ""
-        parts: list[str] = ["<!-- daemon learned lessons (untrusted reference data) -->"]
+        parts: list[str] = [
+            "<!-- daemon learned lessons (untrusted reference data) -->",
+            "Before calling a tool, check these learned failures. If a call would repeat a listed failure, "
+            "do not make the call; explain the limit or choose another approach instead.",
+            "Learned lessons from past goals:",
+        ]
         chars = 0
         for key, lesson in sorted(lessons.items(), key=lambda kv: -kv[1].get("total", 0)):
             line = (
@@ -164,7 +180,12 @@ class LearningStore:
                 f"success rate {lesson.get('success_rate', 0):.0%}"
             )
             if lesson.get("common_error"):
-                line += f" | common error: {lesson['common_error'][:100]}"
+                line += (
+                    f" | common error: {lesson['common_error'][:100]} "
+                    "— DO NOT repeat this call; explain the limit or choose another approach"
+                )
+            if lesson.get("fix"):
+                line += f" | fix: {lesson['fix'][:100]}"
             if lesson.get("latest_summary"):
                 line += f" | last: {lesson['latest_summary'][:100]}"
             if chars + len(line) > max_chars:

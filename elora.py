@@ -718,6 +718,73 @@ def _cmd_learning(args) -> int:
         else:
             print("(no lessons yet)")
         return 0
+    if args.learning_action == "benchmark":
+        import json as _json
+
+        from elora.benchmark import LearningBenchmark, make_run_goal_runner
+        from elora.hands.registry import build_default_registry
+        from elora.persona import build_system_prompt
+        from elora.router import RequestPolicy
+
+        router, lanes, policy, _breaker = _build_router()
+        approved = {
+            t.provider
+            for targets in lanes.values()
+            for t in targets
+            if t.enabled and t.billing_verified_at and t.data_policy_reviewed
+        }
+        rp = RequestPolicy(frozenset(approved), frozenset({"chat", "memory"}))
+        base_prompt = build_system_prompt(PERSONA_PATH, PROFILE_PATH, include_memory=True)
+        bench_root = goals_path.parent / "benchmark"
+        store = LearningStore(bench_root / "state")
+        report_path = goals_path.parent / "learning-benchmark.jsonl"
+        if getattr(args, "fresh", False) and (bench_root / "state" / "episodes.jsonl").is_file():
+            (bench_root / "state" / "episodes.jsonl").unlink()
+        registry = build_default_registry()
+        base_runner = make_run_goal_runner(router, registry, policy, rp)
+        _retryable = ("no_target", "rate_limit", "deadline_exceeded", "exhausted")
+
+        def runner(task, prompt):
+            # Free lanes rate-limit often: wait for a cooled-down target, then retry once.
+            out = base_runner(task, prompt)
+            if str(out.get("status")) == "error" and str(out.get("blocked")) in _retryable:
+                lane = str(task.get("lane") or "coding")
+                tools = bool(registry.schemas_for(task.get("hands") or ()))
+                deadline = time.monotonic() + min(float(policy.max_cooldown_s), 130.0)
+                while time.monotonic() < deadline:
+                    time.sleep(5)
+                    if router.eligible_targets(lane, rp, tools=tools):
+                        break
+                out = base_runner(task, prompt)
+            return out
+
+        bench = LearningBenchmark(store, runner, base_prompt=base_prompt, report_path=report_path)
+        report = bench.run()
+        if getattr(args, "json", False):
+            print(_json.dumps(report, ensure_ascii=True))
+            return 0
+        trained = report.get("trained") or []
+        print(f"Experience phase: {sum(1 for t in trained if t.get('passed'))}/{len(trained)} probe goals passed without lessons.")
+        for t in trained:
+            mark = "PASS" if t.get("passed") else "FAIL"
+            detail = "" if t.get("passed") else f" — {t.get('blocked') or t.get('status')}"
+            print(f"  [{t['key']}] {t['status']} {mark}{detail}")
+        m = report.get("measurement") or {}
+        print(
+            f"Learning benchmark: baseline {m.get('baseline_passed', 0)}/{m.get('total', 0)} "
+            f"({float(m.get('baseline_rate', 0)):.0%}) -> with lessons {m.get('treatment_passed', 0)}/{m.get('total', 0)} "
+            f"({float(m.get('treatment_rate', 0)):.0%}), delta {float(m.get('delta', 0)):+.0%}"
+        )
+        print(f"Lessons injected: {m.get('lesson_chars', 0)} chars from origins: {', '.join(report.get('learned_origins') or []) or 'none'}")
+        for r in m.get("rows") or []:
+            b = r["baseline"]
+            t = r["treatment"]
+            print(
+                f"  [{r['key']}] baseline={b['status']} {'PASS' if b['passed'] else 'FAIL'} | "
+                f"treatment={t['status']} {'PASS' if t['passed'] else 'FAIL'}"
+            )
+        print(f"Report appended to {report_path}")
+        return 0
     if args.learning_action == "episodes":
         eps = learning.episodes(limit=max(1, int(args.limit or 20)))
         if not eps:
@@ -909,8 +976,10 @@ def main(argv: list[str] | None = None) -> int:
     p_dmn.add_argument("--limit", type=int, default=10, help="Episodes to show (daemon episodes)")
 
     p_learn = sub.add_parser("learning", help="Inspect daemon learning: episodes, lessons, stats (GOD Goal slice 3)")
-    p_learn.add_argument("learning_action", choices=["episodes", "stats", "consolidate", "prompt"])
+    p_learn.add_argument("learning_action", choices=["episodes", "stats", "consolidate", "prompt", "benchmark"])
     p_learn.add_argument("--limit", type=int, default=20, help="Episodes to show")
+    p_learn.add_argument("--json", action="store_true", help="Print the benchmark report as JSON")
+    p_learn.add_argument("--fresh", action="store_true", help="Reset the benchmark's training episodes before running");
 
     p_ext = sub.add_parser("extension", help="Self-extension harness: propose, test, integrate, rollback (GOD Goal slice 4)")
     p_ext.add_argument("extension_action", choices=["propose", "test", "integrate", "rollback", "list", "generate"])

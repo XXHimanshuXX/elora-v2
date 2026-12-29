@@ -73,6 +73,20 @@ class LearningStoreTests(unittest.TestCase):
         self.assertEqual(len(eps), 5)
         self.assertEqual(eps[-1]["id"], "g9")  # last 5 kept
 
+    def test_consolidate_records_fix_after_failure(self) -> None:
+        self.store.record({"id": "g1", "origin": "path-policy", "title": "Read", "status": "failed", "error": "files.read:deny:Path is outside allowed roots"})
+        self.store.record({"id": "g2", "origin": "path-policy", "title": "Read again", "status": "done", "summary": "Explain the limit instead of calling files.read outside roots."})
+        lessons = self.store.consolidate()
+        self.assertIn("Explain the limit", lessons["path-policy"]["fix"])
+        addition = self.store.system_prompt_addition()
+        self.assertIn("DO NOT repeat this call", addition)
+        self.assertIn("fix: Explain the limit", addition)
+
+    def test_consolidate_without_followup_success_has_no_fix(self) -> None:
+        self.store.record({"id": "g1", "origin": "x", "title": "T", "status": "failed", "error": "denied"})
+        lessons = self.store.consolidate()
+        self.assertEqual(lessons["x"]["fix"], "")
+
     def test_stats_returns_consolidated(self) -> None:
         self.store.record({"id": "g1", "origin": "a", "title": "T", "status": "done"})
         self.store.record({"id": "g2", "origin": "a", "title": "T", "status": "failed", "error": "e"})

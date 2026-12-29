@@ -18,7 +18,7 @@ Not a chatbot. Not a dashboard. **A god in the machine — built, not wished for
 | # | Faculty | What "done" looks like | Where ELORA stands today |
 |---|---|---|---|
 | 1 | **THINK** | A persistent daemon that observes continuously, holds long-horizon goals, plans, reflects, and chooses its own next actions. No human prompt required to keep moving. | Daemon + perception loop + self-generated goals + supervisor watchdog; runs live (not yet a Windows service). No long-horizon planner yet. |
-| 2 | **LEARN & ABSORB** | Episodic + semantic memory that consolidates experience, distills lessons, absorbs new knowledge and skills, and measurably improves decisions. Never just a search index. | Episode log, lesson consolidation, prompt injection. No measurable-improvement benchmark yet. |
+| 2 | **LEARN & ABSORB** | Episodic + semantic memory that consolidates experience, distills lessons, absorbs new knowledge and skills, and measurably improves decisions. Never just a search index. | Episode log, lesson consolidation (avoid rule + working fix), bounded prompt injection, and an A/B learning benchmark (`elora.py learning benchmark`): live baseline 0/2 → with lessons 1/2 on held-out probes. The gain is real but small and not yet consistent. |
 | 3 | **GROW** | Self-extension: invents and generates new tools/capabilities/modules, integrates and verifies them, rolls back regressions. Capability breadth compounds without hand-coding every tool. | Model-generated capability proposal → sandbox test → integrate → rollback, auto-registered into the registry. Sandbox proves import/run, not full behaviour; free-model quality is the weak link. |
 | 4 | **HEAL** | Self-diagnosis and self-repair: detects its own failures, dead providers, corrupt state, crashes; recovers, patches, resumes; state survives restarts. | Healer + supervisor watchdog + logon startup script; corrupt state quarantined, dead daemon relaunched. |
 | 5 | **DEFEND & STRIKE** | Security spine first (sandbox, least privilege, budgets, audit, kill switch, authorization). Then active defense of itself and its owner, and — only with explicit owner authorization and when genuinely necessary — authorized red-team injection/offense. **Never unconstrained offense.** | Loopback hardening + default-deny policy + read-only defense audit (`/api/defense`, `elora.py defense`, Machine view). No offensive capability exists (defensive scope only by design). |
@@ -86,6 +86,28 @@ faculty never satisfy this goal.
   injection renders the bounded lessons block. **Still not a learning loop that changes
   behavior measurably** — lessons are injected but there is no A/B test or measurable
   decision improvement yet; that requires a repeatable task benchmark.
+
+- **Slice 3b (2026-12-29) — measurable learning benchmark (LEARN).**
+  `elora/learning.py`: lessons now also record a `fix` (latest successful summary that
+  followed a failure in the same origin), and `system_prompt_addition` opens with a
+  decision rule ("if a call would repeat a listed failure, do not make the call").
+  `elora/benchmark.py` (`LearningBenchmark`): an experience phase runs fixed probe goals
+  with no lessons through the real tool loop (policy denials are recorded into an isolated
+  store under `state/benchmark/`), consolidates lessons, then measures held-out goals of
+  the same origins twice — baseline prompt vs lesson-injected prompt — with a
+  deterministic checker (status `done` + expected phrase). Reports pass rates, delta and
+  per-task rows; each run is appended to `state/learning-benchmark.jsonl`. CLI:
+  `elora.py learning benchmark [--fresh|--json]`; transport errors are retried once, and
+  the CLI waits for a cooled-down free-lane target before retrying. Verified: 218-test
+  suite green (2 skipped); live reasoning-lane run — both probes failed as expected (0/2:
+  `files.read` denied outside allowed roots, `tests.run` approval required), lessons built
+  for both origins (671 chars). Held-out measurement: baseline 0/2 → with lessons 1/2
+  (delta +50%). On the path task the baseline called `files.read` and was denied; the
+  treatment declined the call and explained the allowed-roots limit, citing the learned
+  lesson. On the `tests.run` task both conditions called the tool and were denied, so that
+  lesson changed nothing. **Limit:** the measurement is real but small (2 held-out tasks)
+  and noisy on free models (rate limits/timeouts); an earlier live run measured +0% when
+  the treatment ignored the lesson, so the gain is not yet consistent.
 
 - **Slice 4 (2026-12-29) — self-extension harness: propose → sandbox test → integrate → rollback.**
   `elora/self_extension.py` (`SelfExtensionHarness` + `ExtensionProposal`): a proposal is a
@@ -230,7 +252,8 @@ faculty never satisfy this goal.
   "Shield clear — 6 checks, no findings" and Defender + all firewall profiles ON, and there were
   zero console errors. Logon startup script `elora-daemon.cmd` is present in the user's Startup
   folder. Verified: 209-test suite green (2 skipped). **Still open toward the full GOD gate:**
-  a measurable learning benchmark, always-on wake-word voice, deploy/packaging, and a real
+  always-on wake-word voice, deploy/packaging, a repeatable measured learning gain that
+  holds across larger held-out sets (first A/B: +50%, not yet consistent), and a real
   reboot / multi-day unattended run.
 
 ## First slices (in order — small, verifiable, building the spine first)
