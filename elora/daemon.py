@@ -352,25 +352,37 @@ class Daemon:
         idle_sleep: float | None = None,
         perceive: Callable[[], dict[str, Any]] | None = None,
         heal_every: int | None = None,
+        wake: Any = None,
     ) -> None:
         """Drain the queue continuously; sleep only while idle. Stops on event or max_cycles.
 
         If ``heal_every`` is set, every N cycles the healer diagnoses the state
         directory and the result is recorded in the heartbeat (the daemon is
-        already running, so it does not relaunch itself).
+        already running, so it does not relaunch itself). If ``wake`` (a
+        WakeListener) is given, it runs in a background thread next to the loop
+        and queues goals from spoken wake-word commands.
         """
         stop = stop_event or threading.Event()
         sleep_s = poll_interval_s if idle_sleep is None else idle_sleep
         done_cycles = 0
-        while not stop.is_set():
-            outcome = self.run_once(executor, perceive=perceive)
-            done_cycles += 1
-            if heal_every and heal_every > 0 and done_cycles % heal_every == 0:
-                self._heal_once()
-            if outcome["outcome"] == "idle":
-                stop.wait(max(0.0, sleep_s))
-            if max_cycles is not None and done_cycles >= max_cycles:
-                break
+        wake_thread = None
+        if wake is not None:
+            wake_thread = threading.Thread(target=wake.run, kwargs={"stop_event": stop}, name="elora-wake", daemon=True)
+            wake_thread.start()
+        try:
+            while not stop.is_set():
+                outcome = self.run_once(executor, perceive=perceive)
+                done_cycles += 1
+                if heal_every and heal_every > 0 and done_cycles % heal_every == 0:
+                    self._heal_once()
+                if outcome["outcome"] == "idle":
+                    stop.wait(max(0.0, sleep_s))
+                if max_cycles is not None and done_cycles >= max_cycles:
+                    break
+        finally:
+            if wake_thread is not None:
+                stop.set()
+                wake_thread.join(timeout=5.0)
 
     def _heal_once(self) -> None:
         """Diagnose self-state; record a heal report in the heartbeat. Never raises."""

@@ -453,7 +453,19 @@ def _cmd_daemon(args) -> int:
     if args.perceive:
         perception = _build_perception(queue, reflex=bool(args.reflex))
         perceive = perception.perceive
+    wake = None
+    if getattr(args, "wake", False):
+        from elora.wake import WakeListener
+
+        wake = WakeListener(
+            queue,
+            state_dir=goals_path.parent,
+            wake_words=args.wake_word or None,
+            listen_timeout_s=args.listen_timeout,
+        )
     mode = "perception+goals" if perceive else "goals"
+    if wake is not None:
+        mode += "+wake-voice"
     print(f"ELORA daemon running (mode={mode}, goals={len(queue.list())}). Ctrl+C to stop.")
     daemon.run_forever(
         executor,
@@ -461,6 +473,7 @@ def _cmd_daemon(args) -> int:
         max_cycles=args.max_cycles,
         perceive=perceive,
         heal_every=5,
+        wake=wake,
     )
     return 0
 
@@ -672,6 +685,80 @@ def _cmd_voice(args) -> int:
             print(f"[{res['device']}] {res['heard']}", file=sys.stderr)
         print(res["heard"])
         return 0
+    if args.voice_action == "wake-status":
+        import json as _json
+
+        from elora.wake import wake_status
+
+        goals_path, _ = _daemon_paths()
+        print(_json.dumps(wake_status(goals_path.parent), ensure_ascii=True))
+        return 0
+    if args.voice_action == "wake":
+        from elora.daemon import GoalQueue
+        from elora.wake import WakeListener, parse_wake_words
+
+        goals_path, _ = _daemon_paths()
+        queue = GoalQueue(goals_path)
+        words = parse_wake_words(args.wake_word) if args.wake_word else None
+        hands = [g.strip() for g in (args.hands or "").split(",") if g.strip()]
+        listener = WakeListener(
+            queue,
+            state_dir=goals_path.parent,
+            wake_words=words,
+            device=args.device or None,
+            listen_timeout_s=args.timeout,
+            followup_timeout_s=args.followup_timeout,
+            lane=args.lane,
+            hands=hands,
+            speak_fn=speak if args.speak else None,
+            announce="Yes?" if args.speak else "",
+        )
+        print(f"ELORA wake listener: words={', '.join(listener.wake_words)} device={args.device or 'saved/default'} window={args.timeout}s. Ctrl+C to stop.")
+        try:
+            res = listener.run(max_cycles=args.max_cycles)
+        except KeyboardInterrupt:
+            return 0
+        print(f"wake listener stopped: cycles={res['cycles']} detections={res['detections']}" + (f" error={res['error']}" if res.get("error") else ""))
+        return 0 if not res.get("error") else 1
+    return 0
+
+
+def _cmd_service(args) -> int:
+    import json as _json
+
+    from elora import service
+
+    goals_path, _ = _daemon_paths()
+    state_dir = goals_path.parent
+    action = args.service_action
+    if action == "install":
+        res = service.install(
+            ROOT,
+            state_dir,
+            wake=bool(args.wake),
+            interval=args.interval,
+            scheduler=bool(args.scheduler),
+        )
+        print(f"Installed logon service: mode={res['mode']}")
+        print(f"  launcher: {res['launcher']}")
+        if res.get("scheduler_error"):
+            print(f"  scheduler not used: {res['scheduler_error'].splitlines()[0] if res['scheduler_error'] else 'failed'}")
+        print("ELORA now starts at logon for this user (supervisor + daemon" + (" + wake-word voice" if res.get("wake") else "") + ").")
+        return 0
+    if action == "status":
+        res = service.status(ROOT, state_dir)
+        print(f"logon service: installed={res['installed']} mode={res['mode']}")
+        print(f"  launcher present: {res['launcher_present']} ({res['launcher']})")
+        print(f"  scheduled task present: {res['task_present']}")
+        if args.json:
+            print(_json.dumps(res, ensure_ascii=True))
+        return 0
+    if action == "uninstall":
+        res = service.uninstall(ROOT, state_dir)
+        for r in res["removed"]:
+            print(f"Removed {r}")
+        print(f"Logon service removed (task deleted: {res['scheduler']['ok']}).")
+        return 0
     return 0
 
 
@@ -680,17 +767,17 @@ def _cmd_supervisor(args) -> int:
 
     goals_path, _ = _daemon_paths()
     if args.supervisor_action == "install-startup":
-        script = write_startup_script(ROOT, state_dir=goals_path.parent)
+        script = write_startup_script(ROOT, state_dir=goals_path.parent, wake=bool(args.wake))
         print(f"Wrote {script}")
-        print("It runs at logon on this user's account. Remove it to disable.")
+        print("It runs hidden at logon on this user's account. Remove it to disable (or 'service uninstall').")
         return 0
     if args.supervisor_action == "check":
-        sup = Supervisor(goals_path.parent, root=ROOT, stale_heartbeat_s=args.stale)
+        sup = Supervisor(goals_path.parent, root=ROOT, stale_heartbeat_s=args.stale, wake=bool(args.wake))
         needed, reason = sup.needs_restart()
         print(f"needs_restart={needed} reason={reason or '-'}")
         return 0
     # action == "run"
-    sup = Supervisor(goals_path.parent, root=ROOT, stale_heartbeat_s=args.stale, check_interval_s=args.interval)
+    sup = Supervisor(goals_path.parent, root=ROOT, stale_heartbeat_s=args.stale, check_interval_s=args.interval, wake=bool(args.wake))
     print(f"ELORA supervisor watching {goals_path.parent} (interval={args.interval}s). Ctrl+C to stop.")
     try:
         sup.run_forever(max_ticks=args.max_ticks)
@@ -1038,6 +1125,9 @@ def main(argv: list[str] | None = None) -> int:
     p_dmn.add_argument("--perceive", action="store_true", help="Observe and self-generate goals every cycle")
     p_dmn.add_argument("--reflex", action="store_true", help="Let a model reflex add goal ideas (needs --perceive)")
     p_dmn.add_argument("--once", action="store_true", help="Perceive a single time (daemon perceive)")
+    p_dmn.add_argument("--wake", action="store_true", help="Listen for the wake word and queue spoken goals")
+    p_dmn.add_argument("--wake-word", default="", help="Comma-separated wake phrases (default 'elora')")
+    p_dmn.add_argument("--listen-timeout", type=float, default=4.0, help="Seconds per wake listen window")
     p_dmn.add_argument("--interval", type=float, default=30.0, help="Seconds between perceptions")
     p_dmn.add_argument("--limit", type=int, default=10, help="Episodes to show (daemon episodes)")
 
@@ -1061,10 +1151,24 @@ def main(argv: list[str] | None = None) -> int:
     p_sup.add_argument("--interval", type=float, default=15.0, help="Seconds between watchdog ticks")
     p_sup.add_argument("--stale", type=int, default=120, help="Heartbeat age (s) considered stale")
     p_sup.add_argument("--max-ticks", type=int, default=None, help="Stop after N ticks (testing)")
+    p_sup.add_argument("--wake", action=argparse.BooleanOptionalAction, default=True, help="Start the daemon with wake-word voice listening (default on)")
+
+    p_svc = sub.add_parser("service", help="Always-on logon service: supervisor + daemon + wake-word voice (GOD Goal THINK/LISTEN)")
+    p_svc.add_argument("service_action", choices=["install", "status", "uninstall"])
+    p_svc.add_argument("--scheduler", action="store_true", help="Also register a Task Scheduler ONLOGON task (needs admin rights)")
+    p_svc.add_argument("--wake", action=argparse.BooleanOptionalAction, default=True, help="Include wake-word voice listening (default on)")
+    p_svc.add_argument("--interval", type=float, default=15.0, help="Supervisor tick interval in seconds")
+    p_svc.add_argument("--json", action="store_true", help="Print service status as JSON")
 
     p_voice = sub.add_parser("voice", help="Speak and listen through Windows SAPI (GOD Goal slice 9 / LISTEN & TALK)")
-    p_voice.add_argument("voice_action", choices=["speak", "listen", "voices", "devices", "device", "status"])
+    p_voice.add_argument("voice_action", choices=["speak", "listen", "voices", "devices", "device", "status", "wake", "wake-status"])
     p_voice.add_argument("text", nargs="?", default="", help="Text to speak ('speak') or device name/index to save ('device')")
+    p_voice.add_argument("--wake-word", default="", help="Comma-separated wake phrases for 'wake' (default 'elora')")
+    p_voice.add_argument("--followup-timeout", type=float, default=6.0, help="Seconds to wait for the command after the wake word")
+    p_voice.add_argument("--lane", default="coding", help="Model lane for goals queued from voice")
+    p_voice.add_argument("--hands", default="", help="Comma-separated hand groups for voice goals (empty = default/all)")
+    p_voice.add_argument("--max-cycles", type=int, default=None, help="Stop after N listen windows (testing)")
+    p_voice.add_argument("--speak", action="store_true", help="Say 'Yes?' when the wake word is heard")
     p_voice.add_argument("--voice", default="", help="Voice name substring (e.g. Zira)")
     p_voice.add_argument("--device", default="", help="Input device name substring (e.g. Headset)")
     p_voice.add_argument("--rate", type=int, default=0, help="Speech rate -10..10")
@@ -1105,6 +1209,7 @@ def main(argv: list[str] | None = None) -> int:
         "authority": _cmd_authority,
         "skills": _cmd_skills,
         "supervisor": _cmd_supervisor,
+        "service": _cmd_service,
         "build": _cmd_build,
         "voice": _cmd_voice,
     }

@@ -36,8 +36,10 @@ class Supervisor:
         check_interval_s: float = 10.0,
         relaunch_cooldown_s: float = 60.0,
         launcher: Callable[[], Any] | None = None,
+        wake: bool = True,
     ):
         self.state_dir = Path(state_dir)
+        self.wake = bool(wake)
         self.root = Path(root) if root else self.state_dir.parent
         self.healer = Healer(self.state_dir, stale_heartbeat_s=stale_heartbeat_s)
         self.check_interval_s = check_interval_s
@@ -46,8 +48,11 @@ class Supervisor:
         self._last_relaunch = 0.0
 
     def _daemon_command(self) -> list[str]:
-        """Command that relaunches the daemon with continuous perception enabled."""
-        return [sys.executable, "-B", str(self.root / "elora.py"), "daemon", "run", "--perceive"]
+        """Command that relaunches the daemon with perception and wake-word listening on."""
+        cmd = [sys.executable, "-B", str(self.root / "elora.py"), "daemon", "run", "--perceive"]
+        if self.wake:
+            cmd.append("--wake")
+        return cmd
 
     def _default_launch(self) -> None:
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -108,24 +113,12 @@ class Supervisor:
                 time.sleep(self.check_interval_s)
 
 
-def write_startup_script(root: Path, *, state_dir: Path | None = None, startup_dir: Path | None = None) -> Path:
-    """Write a Windows .cmd that starts the supervisor (and thus the daemon).
+def write_startup_script(root: Path, *, state_dir: Path | None = None, startup_dir: Path | None = None, wake: bool = True) -> Path:
+    """Write a hidden Windows launcher (VBS) that starts the supervisor at logon.
 
     Written to the user's Startup folder by default so it runs at logon without
-    needing administrator rights. It is NOT registered anywhere automatically.
+    needing administrator rights and without a console window.
     """
-    root = Path(root)
-    state_dir = Path(state_dir) if state_dir else root / "state"
-    if startup_dir is None:
-        startup_dir = Path(os.environ.get("APPDATA", str(root))) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
-    startup_dir.mkdir(parents=True, exist_ok=True)
-    script = startup_dir / "elora-daemon.cmd"
-    lines = [
-        "@echo off",
-        f'cd /d "{root}"',
-        f'set ELORA_STATE="{state_dir}"',
-        f'"{sys.executable}" -B "{root / "elora.py"}" supervisor --interval 15',
-        "",
-    ]
-    script.write_text("\r\n".join(lines), encoding="utf-8")
-    return script
+    from elora.service import write_launcher
+
+    return write_launcher(root, state_dir, startup_dir=startup_dir, wake=wake)

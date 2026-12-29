@@ -126,6 +126,20 @@ class VoiceDeviceSettingsTests(unittest.TestCase):
         self.assertEqual(seen["device"], self.fake_devices[1])
 
     @unittest.skipUnless(sys.platform == "win32", "Windows SAPI only")
+    def test_listen_use_saved_false_uses_system_default(self) -> None:
+        with mock.patch("elora.voice.list_input_devices", return_value=self.fake_devices):
+            voice.set_preferred_input_device("Headset", settings_path=self.settings)
+        seen = {}
+
+        def fake_listen_once(timeout_s, device=None):
+            seen["device"] = device
+            return {"heard": "", "device": device or "", "error": "", "error_code": ""}
+
+        with mock.patch("elora.voice._listen_once", side_effect=fake_listen_once):
+            voice.listen(timeout_s=0.5, settings_path=self.settings, use_saved=False)
+        self.assertIsNone(seen["device"])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows SAPI only")
     def test_listen_reports_unknown_explicit_device(self) -> None:
         res = voice.listen(timeout_s=0.5, device="No Such Mic")
         self.assertFalse(res["ok"])

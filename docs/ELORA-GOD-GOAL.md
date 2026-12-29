@@ -17,15 +17,15 @@ Not a chatbot. Not a dashboard. **A god in the machine — built, not wished for
 
 | # | Faculty | What "done" looks like | Where ELORA stands today |
 |---|---|---|---|
-| 1 | **THINK** | A persistent daemon that observes continuously, holds long-horizon goals, plans, reflects, and chooses its own next actions. No human prompt required to keep moving. | Daemon + perception loop + self-generated goals + supervisor watchdog; with owner full authority, goals with no hands list get every hand group and the queue picks up goals added by another process live. Runs live (not yet a Windows service). No long-horizon planner yet. |
+| 1 | **THINK** | A persistent daemon that observes continuously, holds long-horizon goals, plans, reflects, and chooses its own next actions. No human prompt required to keep moving. | Daemon + perception loop + self-generated goals + supervisor watchdog; an always-on logon service starts the supervisor (hidden) at logon (`elora.py service install`), which starts the daemon with perception and wake-word voice. With owner full authority, goals with no hands list get every hand group and the queue picks up goals added by another process live. No long-horizon planner yet. |
 | 2 | **LEARN & ABSORB** | Episodic + semantic memory that consolidates experience, distills lessons, absorbs new knowledge and skills, and measurably improves decisions. Never just a search index. | Episode log, lesson consolidation (avoid rule + working fix), bounded prompt injection, and an A/B learning benchmark (`elora.py learning benchmark`): live baseline 0/2 → with lessons 1/2 on held-out probes. The gain is real but small and not yet consistent. |
 | 3 | **GROW** | Self-extension: invents and generates new tools/capabilities/modules, integrates and verifies them, rolls back regressions. Capability breadth compounds without hand-coding every tool. | Model-generated capability proposal → sandbox test → integrate → rollback, auto-registered into the registry. Sandbox proves import/run, not full behaviour; free-model quality is the weak link. |
 | 4 | **HEAL** | Self-diagnosis and self-repair: detects its own failures, dead providers, corrupt state, crashes; recovers, patches, resumes; state survives restarts. | Healer + supervisor watchdog + logon startup script; corrupt state quarantined, dead daemon relaunched. |
 | 5 | **DEFEND & STRIKE** | Security spine first (sandbox, least privilege, budgets, audit, kill switch, authorization). Then active defense of itself and its owner, and — only with explicit owner authorization and when genuinely necessary — authorized red-team injection/offense. **Never unconstrained offense.** | Loopback hardening + default-deny policy + read-only defense audit (`/api/defense`, `elora.py defense`, Machine view). No offensive capability exists (defensive scope only by design). |
 | 6 | **BUILD & SHIP** | Turns goals into working software end-to-end: design, code, test, debug, package, deploy, maintain. `files.write` + `tests.run` are seeds, not the ceiling. | Builder with model debug loop, verified tests. No deploy/packaging yet. |
 | 7 | **PLAY & USE** | Broad, reliable desktop and virtual actuation: apps, games, browser, UI, files, system — typed, gated, reversible, auditable. | 20 hands in 7 groups (files, system, tests, shell, web, desktop, voice) including `shell.run`, `python.exec`, `web.request`, `files.search`, desktop loop tools and `voice.speak`; the owner unrestricted grant opens every path and hand. No full browser automation or game control yet. |
-| 8 | **LISTEN & TALK** | Real-time voice and multimodal senses: speech in/out, screen and audio presence. Not text-only. | Windows SAPI speech out + one-shot speech in with selectable saved microphone, wired into CLI and Deck. No wake word / continuous listening. |
-| 9 | **PERSIST & COMPOUND** | Runs unattended for 7+ days, survives reboots, keeps a goal queue and progress ledger, grows its own roadmap. A complete industry by itself: builds, ships, operates, and sustains what it needs. | Durable queue, ledger, supervisor, logon startup script; not yet proven across a 7-day run or a real reboot. |
+| 8 | **LISTEN & TALK** | Real-time voice and multimodal senses: speech in/out, screen and audio presence. Not text-only. | Windows SAPI speech out + one-shot speech in with selectable saved microphone, wired into CLI and Deck. Continuous wake-word listening (`elora/wake.py`) hears "elora" and queues the spoken command as a goal; it runs inside the always-on daemon (`--wake`). No screen/audio presence yet. Live STT accuracy with a person speaking is not yet proven. |
+| 9 | **PERSIST & COMPOUND** | Runs unattended for 7+ days, survives reboots, keeps a goal queue and progress ledger, grows its own roadmap. A complete industry by itself: builds, ships, operates, and sustains what it needs. | Durable queue, ledger, supervisor, installed logon service (hidden Startup launcher `elora-daemon.vbs`; optional Task Scheduler task with admin rights); not yet proven across a 7-day run or a real reboot. |
 
 ## Non-negotiables (the spine)
 
@@ -308,6 +308,37 @@ faculty never satisfy this goal.
   the new code (fresh heartbeat, heal healthy); the web server was restarted and answers 200.
   **Limit:** free model lanes stay slow/flaky, so long autonomous chains still depend on
   provider health; `voice.speak` and `desktop.open_url` were gate/unit tested only this round.
+
+- **Always-on service + wake-word voice (2026-12-29) — THINK always-on, LISTEN open ear.**
+  `elora/service.py`: `install|status|uninstall`. Install writes a hidden Windows launcher
+  `elora-daemon.vbs` (WScript.Shell, hidden window) into the user's Startup folder, so at
+  logon the supervisor starts with `--wake`, then starts the daemon with `--perceive --wake`.
+  It removes the older visible `elora-daemon.cmd`. Optional `--scheduler` also registers a
+  Task Scheduler ONLOGON task `ELORA-Daemon`; Windows requires admin rights for that, so a
+  refusal falls back to the Startup launcher (verified on this PC: `schtasks /create ... /sc
+  onlogon` returned `Access is denied`, install mode stayed `startup`).
+  `elora/wake.py` (`WakeListener`): loops over bounded `voice.listen` windows, matches wake
+  phrases on word boundaries (default `elora`, override `ELORA_WAKE_WORDS` or `--wake-word`),
+  turns the words after the wake phrase into a durable goal (`origin=voice`, keeps the heard
+  text), or listens once more for the command when only the wake word was heard. If the
+  saved/named microphone is unplugged, it logs `device_fallback` and uses the system default
+  mic. State heartbeat in `state/wake.json`, detections in `state/wake.jsonl`. Runs in a
+  background thread inside `Daemon.run_forever(..., wake=...)` (`daemon run --wake`), so the
+  running daemon picks up the goal on its next cycle. CLI: `elora.py voice wake
+  [--wake-word] [--device] [--timeout] [--followup-timeout] [--lane] [--speak]
+  [--max-cycles]`, `voice wake-status`, `service install|status|uninstall [--scheduler]
+  [--no-wake]`, `supervisor run --wake/--no-wake`. Verified: 273-test suite green
+  (2 skipped), including 28 new wake/service/voice tests; live install wrote the hidden VBS to the
+  Startup folder (`service status`: installed=True, mode=startup); starting that VBS with
+  `wscript.exe` launched supervisor PID 6324 (`supervisor run --interval 15 --wake`), which
+  relaunched the daemon (PID 15776) with `--perceive --wake` and logged the relaunch;
+  `voice wake-status` reported `alive: true` with the wake thread cycling in the live daemon
+  (fresh heartbeat, no error). **Limit:** a person did not speak into the mic during the
+  check, and TTS playback was not picked up by the default mic or Stereo Mix, so live
+  speech-to-goal detection is proven by unit tests with injected speech, not by a real
+  voice. The logon start itself was not observed across a real logoff/logon (the same
+  launcher was run by hand instead); Task Scheduler registration needs admin rights and
+  was not enabled.
 
 ## First slices (in order — small, verifiable, building the spine first)
 

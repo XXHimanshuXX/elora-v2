@@ -279,12 +279,15 @@ def _listen_once(timeout_s: float, device: str | None = None) -> dict[str, Any]:
         return {"heard": heard, "device": chosen, "error": "", "error_code": ""}
 
 
-def listen(*, timeout_s: float = 6.0, device: str | None = None, settings_path: Path | None = None) -> dict[str, Any]:
-    """Listen once through the nominated, saved preferred, or system default microphone."""
+def listen(*, timeout_s: float = 6.0, device: str | None = None, settings_path: Path | None = None, use_saved: bool = True) -> dict[str, Any]:
+    """Listen once through the nominated, saved preferred, or system default microphone.
+
+    Set ``use_saved=False`` to ignore the saved preference and use the system default.
+    """
     if sys.platform != "win32":
         return {"ok": False, "error": "STT unavailable on this platform", "error_code": "stt_unavailable", "heard": "", "device": ""}
     timeout_s = max(0.5, min(MAX_LISTEN_TIMEOUT_S, float(timeout_s)))
-    requested = str(device or "").strip() or get_preferred_input_device(settings_path)
+    requested = str(device or "").strip() or (get_preferred_input_device(settings_path) if use_saved else "")
     try:
         res = _listen_once(timeout_s, device=requested or None)
     except Exception as exc:  # noqa: BLE001

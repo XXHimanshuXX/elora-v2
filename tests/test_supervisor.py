@@ -84,21 +84,27 @@ class SupervisorTests(unittest.TestCase):
         lines = (self.dir / "supervisor.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual(json.loads(lines[-1])["action"], "relaunch")
 
-    def test_relaunch_command_enables_perception(self) -> None:
+    def test_relaunch_command_enables_perception_and_wake(self) -> None:
         cmd = self.sup._daemon_command()
         self.assertIn("daemon", cmd)
         self.assertIn("run", cmd)
         self.assertIn("--perceive", cmd)
+        self.assertIn("--wake", cmd)
+
+    def test_relaunch_command_can_disable_wake(self) -> None:
+        sup = Supervisor(self.dir, root=self.dir, wake=False)
+        self.assertNotIn("--wake", sup._daemon_command())
 
     def test_startup_script_written_to_selected_dir(self) -> None:
         startup = self.dir / "Startup"
         script = write_startup_script(self.dir, state_dir=self.dir / "state", startup_dir=startup)
         self.assertTrue(script.is_file())
-        self.assertEqual(script.name, "elora-daemon.cmd")
+        self.assertEqual(script.name, "elora-daemon.vbs")
         text = script.read_text(encoding="utf-8")
-        self.assertIn("supervisor", text)
+        self.assertIn("supervisor run", text)
         self.assertIn("elora.py", text)
-        self.assertIn("cd /d", text)
+        self.assertIn("CurrentDirectory", text)
+        self.assertIn("--wake", text)
 
 
 if __name__ == "__main__":
