@@ -23,11 +23,13 @@ from elora.config import Policy, ServerLimits
 from elora.hands import desktop as desktop_hands
 from elora.observatory import collect_observatory
 from elora.persona import build_system_prompt
+from elora import voice as voice_mod
+from elora.defense import DefenseAudit
 from elora.router import RequestPolicy, Router, redact_secrets
 
 CSP_HEADER = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-    "img-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    "img-src 'self' blob:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 TOKEN_PLACEHOLDER = "__ELORA_TOKEN__"
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -35,6 +37,10 @@ _STATIC_ALLOWLIST: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/fonts/manrope.woff2": ("fonts/manrope.woff2", "font/woff2"),
+    "/fonts/unbounded.woff2": ("fonts/unbounded.woff2", "font/woff2"),
+    "/fonts/geist-mono.woff2": ("fonts/geist-mono.woff2", "font/woff2"),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
 }
 _DEFAULT_UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -301,7 +307,30 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._handle_session_get(sid)
             return
 
-        if path in ("/api/chat", "/api/shutdown", "/api/screen", "/api/action", "/api/sessions/archive"):
+        if path == "/api/voice/status":
+            if not self._check_api_auth(require_origin=False):
+                self._reject_auth()
+                return
+            self._handle_voice_status()
+            return
+
+        if path == "/api/defense":
+            if not self._check_api_auth(require_origin=False):
+                self._reject_auth()
+                return
+            self._handle_defense()
+            return
+
+        if path in (
+            "/api/chat",
+            "/api/shutdown",
+            "/api/screen",
+            "/api/action",
+            "/api/sessions/archive",
+            "/api/voice/speak",
+            "/api/voice/listen",
+            "/api/voice/device",
+        ):
             self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "POST"})
             return
 
@@ -348,7 +377,35 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._handle_shutdown()
             return
 
-        if path in _STATIC_ALLOWLIST or path in ("/api/status", "/api/observatory", "/api/windows", "/api/screen/latest"):
+        if path == "/api/voice/speak":
+            if not self._check_api_auth(require_origin=True):
+                self._reject_auth()
+                return
+            self._handle_voice_speak()
+            return
+
+        if path == "/api/voice/listen":
+            if not self._check_api_auth(require_origin=True):
+                self._reject_auth()
+                return
+            self._handle_voice_listen()
+            return
+
+        if path == "/api/voice/device":
+            if not self._check_api_auth(require_origin=True):
+                self._reject_auth()
+                return
+            self._handle_voice_device()
+            return
+
+        if path in _STATIC_ALLOWLIST or path in (
+            "/api/status",
+            "/api/observatory",
+            "/api/windows",
+            "/api/screen/latest",
+            "/api/voice/status",
+            "/api/defense",
+        ):
             self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "GET"})
             return
 
@@ -623,6 +680,165 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             return
 
         self._send_json(200 if res.get("ok") else 400, {"kind": kind, **res})
+
+    def _handle_defense(self) -> None:
+        try:
+            root = self.server.persona_path.parent.parent
+            memory_dir = self.server.persona_path.parent
+            policy = self.server.policy
+            audit = DefenseAudit(
+                root,
+                root / "state",
+                policy,
+                memory_dir=memory_dir,
+                observatory_fn=lambda: collect_observatory(policy, memory_dir),
+            )
+            report = audit.audit()
+            self._send_json(200, {"ok": True, **report})
+        except Exception:
+            self._send_json(500, {"ok": False, "error_code": "defense_error"})
+
+    def _handle_voice_status(self) -> None:
+        try:
+            st = voice_mod.status()
+            self._send_json(200, {"ok": True, **st})
+        except Exception:
+            self._send_json(500, {"ok": False, "error_code": "voice_error"})
+
+    def _handle_voice_speak(self) -> None:
+        raw, err_status = self._read_body_bounded(allow_empty=False)
+        if err_status is not None or raw is None:
+            code = "payload_too_large" if err_status == 413 else "bad_request"
+            self._send_json(err_status or 400, {"ok": False, "error_code": code})
+            return
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error_code": "invalid_json"})
+            return
+        if not isinstance(data, dict):
+            self._send_json(400, {"ok": False, "error_code": "invalid_payload"})
+            return
+        text = data.get("text")
+        if not isinstance(text, str) or not text.strip():
+            self._send_json(400, {"ok": False, "error_code": "invalid_text"})
+            return
+        text = text.strip()
+        if len(text) > 2000:
+            self._send_json(400, {"ok": False, "error_code": "text_too_long"})
+            return
+        voice_name = data.get("voice")
+        if voice_name is not None and not isinstance(voice_name, str):
+            self._send_json(400, {"ok": False, "error_code": "invalid_voice"})
+            return
+        rate_raw = data.get("rate", 0)
+        if isinstance(rate_raw, bool) or not isinstance(rate_raw, int):
+            self._send_json(400, {"ok": False, "error_code": "invalid_rate"})
+            return
+        try:
+            res = voice_mod.speak(
+                text,
+                voice_name=(voice_name or None),
+                rate=max(-10, min(10, rate_raw)),
+                wait=True,
+            )
+        except Exception:
+            self._send_json(500, {"ok": False, "error_code": "voice_error"})
+            return
+        ok = bool(res.get("ok"))
+        payload: dict = {
+            "ok": ok,
+            "spoken": redact_secrets(str(res.get("spoken") or "")),
+            "voice": str(res.get("voice") or ""),
+            "error_code": "" if ok else "tts_unavailable",
+        }
+        if not ok:
+            payload["error"] = redact_secrets(str(res.get("error") or "tts failed"))
+        self._send_json(200 if ok else 400, payload)
+
+    def _handle_voice_listen(self) -> None:
+        raw, err_status = self._read_body_bounded(allow_empty=True)
+        if err_status is not None or raw is None:
+            code = "payload_too_large" if err_status == 413 else "bad_request"
+            self._send_json(err_status or 400, {"ok": False, "error_code": code})
+            return
+        data: dict = {}
+        if raw:
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._send_json(400, {"ok": False, "error_code": "invalid_json"})
+                return
+            if not isinstance(data, dict):
+                self._send_json(400, {"ok": False, "error_code": "invalid_payload"})
+                return
+        timeout_raw = data.get("timeout", 6.0)
+        if isinstance(timeout_raw, bool) or not isinstance(timeout_raw, (int, float)):
+            self._send_json(400, {"ok": False, "error_code": "invalid_timeout"})
+            return
+        timeout_s = max(0.5, min(voice_mod.MAX_LISTEN_TIMEOUT_S, float(timeout_raw)))
+        device = data.get("device")
+        if device is not None and not isinstance(device, str):
+            self._send_json(400, {"ok": False, "error_code": "invalid_device"})
+            return
+        try:
+            res = voice_mod.listen(timeout_s=timeout_s, device=(device or None))
+        except Exception:
+            self._send_json(500, {"ok": False, "error_code": "voice_error"})
+            return
+        ok = bool(res.get("ok"))
+        payload = {
+            "ok": ok,
+            "heard": redact_secrets(str(res.get("heard") or "")),
+            "device": str(res.get("device") or ""),
+            "error_code": "" if ok else str(res.get("error_code") or "stt_error"),
+        }
+        if not ok:
+            payload["error"] = redact_secrets(str(res.get("error") or "listen failed"))
+        self._send_json(200 if ok else 400, payload)
+
+    def _handle_voice_device(self) -> None:
+        raw, err_status = self._read_body_bounded(allow_empty=False)
+        if err_status is not None or raw is None:
+            code = "payload_too_large" if err_status == 413 else "bad_request"
+            self._send_json(err_status or 400, {"ok": False, "error_code": code})
+            return
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error_code": "invalid_json"})
+            return
+        if not isinstance(data, dict):
+            self._send_json(400, {"ok": False, "error_code": "invalid_payload"})
+            return
+        device = data.get("device")
+        if not isinstance(device, str) or len(device) > 200:
+            self._send_json(400, {"ok": False, "error_code": "invalid_device"})
+            return
+        try:
+            res = voice_mod.set_preferred_input_device(device)
+        except Exception:
+            self._send_json(500, {"ok": False, "error_code": "voice_error"})
+            return
+        if not res.get("ok"):
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": "invalid_device",
+                    "error": redact_secrets(str(res.get("error") or "invalid device")),
+                    "input_devices": res.get("available") or [],
+                },
+            )
+            return
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "preferred_input_device": str(res.get("input_device") or ""),
+                "input_devices": res.get("available") or [],
+            },
+        )
 
     def _handle_sessions_list(self) -> None:
         self._send_json(200, {"ok": True, "sessions": self.server.chat_history.list_sessions()})

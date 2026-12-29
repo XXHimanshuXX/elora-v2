@@ -6,6 +6,7 @@ import hashlib
 import importlib
 import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from elora.config import Policy
@@ -46,6 +47,53 @@ class HandRegistry:
 
     def register(self, spec: ToolSpec) -> None:
         self._specs[spec.capability] = spec
+
+    def load_integrated(self, candidates_dir: Path | None = None) -> list[str]:
+        """Register capabilities of self-extension modules that were integrated.
+
+        Reads the persisted proposal metadata written by ``SelfExtensionHarness``
+        (``*.state.json`` with status ``integrated``) and registers a ToolSpec
+        pointing at the module copied into ``elora/hands/``. Returns the names
+        of the capabilities added. Never imports the module until execute().
+        """
+        added: list[str] = []
+        if candidates_dir is None:
+            candidates_dir = Path(__file__).resolve().parent.parent.parent / "tmp" / "candidates"
+        if not candidates_dir.is_dir():
+            return added
+        for state_path in sorted(candidates_dir.glob("*.state.json")):
+            try:
+                data = json.loads(state_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if str(data.get("status") or "") != "integrated":
+                continue
+            name = str(data.get("name") or state_path.stem.replace(".state", ""))
+            module_path = f"elora.hands.{name}"
+            capability = str(data.get("capability") or name)
+            group = str(data.get("group") or "system")
+            func_name = str(data.get("func_name") or "run")
+            risk = str(data.get("risk") or "low")
+            schema = data.get("schema") or {
+                "name": capability,
+                "description": f"Self-extension capability {name}.",
+                "parameters": {"type": "object", "properties": {}, "additionalProperties": True},
+            }
+            required_args = tuple(str(a) for a in (data.get("required_args") or ()))
+            self.register(
+                ToolSpec(
+                    capability=capability,
+                    group=group,
+                    risk=risk,
+                    module_path=module_path,
+                    func_name=func_name,
+                    schema=schema,
+                    required_args=required_args,
+                )
+            )
+            if capability not in added:
+                added.append(capability)
+        return added
 
     def schemas_for(self, groups: list[str] | tuple[str, ...]) -> list[dict[str, Any]]:
         if not groups:
@@ -167,6 +215,24 @@ def build_default_registry() -> HandRegistry:
                         "type": "object",
                         "properties": {"path": {"type": "string"}},
                         "required": ["path"],
+                        "additionalProperties": False,
+                    },
+                },
+            ),
+            ToolSpec(
+                capability="system.observe",
+                group="system",
+                risk="low",
+                module_path="elora.hands.system",
+                func_name="observe_system",
+                required_args=("name",),
+                schema={
+                    "name": "system.observe",
+                    "description": "Read-only snapshot: ram (free/total MB) or disks (C:/D: free GB). No mutation.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string", "enum": ["ram", "disks"]}},
+                        "required": ["name"],
                         "additionalProperties": False,
                     },
                 },

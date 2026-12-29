@@ -29,6 +29,19 @@ def _wrap_untrusted_tool_output(capability: str, result: dict[str, Any], max_cha
     )
 
 
+_LEAKED_TOOL_MARKERS = ("<|tool_call", "</|tool_call", "<|tool_call_end")
+
+
+def _looks_like_leaked_tool_syntax(text: Any) -> bool:
+    """True when a model emitted raw tool-call markup instead of a real answer.
+
+    Some free models hallucinate ``<|tool_call>`` blocks when no tools are bound.
+    Treating that as a completed answer would record a false success.
+    """
+    low = str(text or "").lower()
+    return any(marker in low for marker in _LEAKED_TOOL_MARKERS)
+
+
 def _trim_messages(messages: list[dict[str, Any]], max_chars: int = MAX_CONTEXT_CHARS) -> list[dict[str, Any]]:
     """Trim oldest conversation groups without orphaning role='tool' messages."""
     if not messages:
@@ -86,6 +99,8 @@ def run_goal(
             return {"status": "error", "steps": steps, "text": "", "blocked": res.error_code or res.outcome}
 
         if not res.tool_calls:
+            if _looks_like_leaked_tool_syntax(res.text):
+                return {"status": "error", "steps": steps, "text": "", "blocked": "leaked_tool_syntax"}
             return {"status": "done", "steps": steps, "text": res.text, "blocked": None}
 
         if len(res.tool_calls) > MAX_TOOL_CALLS_PER_STEP:

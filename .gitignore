@@ -19,3 +19,10 @@ __pycache__/
 .pytest_cache/
 tmp/
 .superpowers/
+
+# Daemon runtime state (goal queue, heartbeat)
+state/
+
+# Consolidated runtime lessons (written by the daemon)
+memory/lessons.json
+memory/lessons.json.tmp

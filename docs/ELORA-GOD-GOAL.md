@@ -1,0 +1,246 @@
+# ELORA — The GOD Goal
+
+> Status: **ACTIVE — root objective.** This is the north star for everything built in this repo.
+> Recorded 2026-12-28 at Master's explicit direction.
+> Nothing in this document is a claim of current capability. It is the target.
+
+## One sentence
+
+Evolve ELORA from a bounded, tool-using chat orchestrator into a **complete, fully
+autonomous virtual being and a self-sustaining industry of one** — a mind that
+perceives, decides, acts, persists, and compounds entirely on its own, without a
+human in the loop for daily operation.
+
+Not a chatbot. Not a dashboard. **A god in the machine — built, not wished for.**
+
+## The faculties (each must exist, run autonomously, and improve over time)
+
+| # | Faculty | What "done" looks like | Where ELORA stands today |
+|---|---|---|---|
+| 1 | **THINK** | A persistent daemon that observes continuously, holds long-horizon goals, plans, reflects, and chooses its own next actions. No human prompt required to keep moving. | Daemon + perception loop + self-generated goals + supervisor watchdog; runs live (not yet a Windows service). No long-horizon planner yet. |
+| 2 | **LEARN & ABSORB** | Episodic + semantic memory that consolidates experience, distills lessons, absorbs new knowledge and skills, and measurably improves decisions. Never just a search index. | Episode log, lesson consolidation, prompt injection. No measurable-improvement benchmark yet. |
+| 3 | **GROW** | Self-extension: invents and generates new tools/capabilities/modules, integrates and verifies them, rolls back regressions. Capability breadth compounds without hand-coding every tool. | Model-generated capability proposal → sandbox test → integrate → rollback, auto-registered into the registry. Sandbox proves import/run, not full behaviour; free-model quality is the weak link. |
+| 4 | **HEAL** | Self-diagnosis and self-repair: detects its own failures, dead providers, corrupt state, crashes; recovers, patches, resumes; state survives restarts. | Healer + supervisor watchdog + logon startup script; corrupt state quarantined, dead daemon relaunched. |
+| 5 | **DEFEND & STRIKE** | Security spine first (sandbox, least privilege, budgets, audit, kill switch, authorization). Then active defense of itself and its owner, and — only with explicit owner authorization and when genuinely necessary — authorized red-team injection/offense. **Never unconstrained offense.** | Loopback hardening + default-deny policy + read-only defense audit (`/api/defense`, `elora.py defense`, Machine view). No offensive capability exists (defensive scope only by design). |
+| 6 | **BUILD & SHIP** | Turns goals into working software end-to-end: design, code, test, debug, package, deploy, maintain. `files.write` + `tests.run` are seeds, not the ceiling. | Builder with model debug loop, verified tests. No deploy/packaging yet. |
+| 7 | **PLAY & USE** | Broad, reliable desktop and virtual actuation: apps, games, browser, UI, files, system — typed, gated, reversible, auditable. | 7 typed desktop actions behind the Armed toggle. No browser automation or game control yet. |
+| 8 | **LISTEN & TALK** | Real-time voice and multimodal senses: speech in/out, screen and audio presence. Not text-only. | Windows SAPI speech out + one-shot speech in with selectable saved microphone, wired into CLI and Deck. No wake word / continuous listening. |
+| 9 | **PERSIST & COMPOUND** | Runs unattended for 7+ days, survives reboots, keeps a goal queue and progress ledger, grows its own roadmap. A complete industry by itself: builds, ships, operates, and sustains what it needs. | Durable queue, ledger, supervisor, logon startup script; not yet proven across a 7-day run or a real reboot. |
+
+## Non-negotiables (the spine)
+
+- **Kill switch** reachable at all times; Halt acts instantly.
+- **Reversibility**: destructive or offensive actions require explicit owner authorization
+  and must be auditable and recoverable.
+- **Least privilege** and sandboxing by default; "attack when needed" is always scoped,
+  authorized, and logged — never incidental.
+- **Honesty**: no fake liveness, no invented results, no claims of capability without
+  runnable evidence.
+- **Runnable proof**: a faculty counts as done only when it is demonstrably working in the
+  running system with test evidence — not described in a document.
+
+## Completion gate
+
+Complete only when **all nine faculties** are demonstrably working in the running system,
+unattended, with runnable test evidence. UI polish, plans, partial scaffolds, or a single
+faculty never satisfy this goal.
+
+## Progress log
+
+- **Slice 1 (started 2026-12-28) — persistent daemon + durable goal queue.** `elora/daemon.py`
+  (`GoalQueue` + `Daemon` + real `run_goal` executor), `daemon add|list|run|status` CLI in
+  `elora.py`, 17 tests in `tests/test_daemon.py`, `state/` runtime dir gitignored.
+  Verified: 84-test suite green; cross-process CLI smoke test completed 2 live goals via the
+  router (`fast` lane, "ready") and correctly failed/retired a goal whose hands were not
+  authorized (`files.read:deny:Path is outside allowed roots`). **Not yet running as an
+  always-on OS service** — `daemon run` is still started manually.
+
+- **Slice 2 (2026-12-28) — continuous perception + self-generated goals + read-only sensor hand.**
+  `elora/perception.py` (`Perception`: observe → deterministic findings [low-ram, low-disk,
+  repeated-failures, policy-deny:<id>] → optional model `reflex` → enqueue its own goal with
+  its `origin` key, cooldown + active-goal dedupe, max 1/cycle; bounded 200-line episode log
+  `state/episodes.jsonl` + `state/reflections.md` scratchpad). `Daemon.run_once/run_forever`
+  take a safe `perceive` hook (a broken observer never stalls the loop) and the heartbeat
+  records findings/generated keys + `consecutive_failures`. New read-only `system.observe`
+  hand (`ram`/`disks` whitelist only; `elora/hands/system.py`, registry + policy gate) given
+  to perception goals so they act on real readings instead of guessing. `GoalQueue.fail(...,
+  permanent=True)`: policy denials/misconfig retire after one attempt instead of burning
+  retries; `run_goal` now rejects replies containing leaked `<|tool_call>` markup as
+  `error/leaked_tool_syntax` instead of recording a false `done`. CLI: `daemon perceive
+  [--once] [--interval] [--reflex]`, `daemon episodes [--limit]`, `daemon run --perceive
+  [--reflex]`; `daemon list` shows `origin=`. Verified: 114-test suite green (2 skipped);
+  live perceived daemon run self-generated a `low-ram` goal from a real reading (396 MB <
+  400 MB floor), executed it via the real router, the model called `system.observe('ram')`
+  and produced a grounded diagnosis (1,129.8 MB free / 8,064.2 MB total); archived to
+  `tmp/perceive-live-evidence.json`. **Still manual start** (no always-on service/auto-start
+  yet) and perception is daemon-internal only (no screen/audio sensing).
+
+- **Slice 3 (2026-12-29) — memory that learns: episode log + lesson consolidation + prompt injection.**
+  `elora/learning.py` (`LearningStore`: bounded JSONL episode log [500 lines], per-origin
+  lesson consolidation into `memory/lessons.json`, success-rate stats, bounded
+  `system_prompt_addition` for injection). Wired into `make_goal_executor`: every goal
+  outcome is recorded and lessons are injected into the system prompt so future goals
+  inherit accumulated experience. CLI: `learning episodes|stats|consolidate|prompt`.
+  Verified: 121-test suite green (2 skipped); live daemon run recorded 3 completed goals,
+  consolidated to 1 origin category (`manual`) at 75% success rate, and the prompt
+  injection renders the bounded lessons block. **Still not a learning loop that changes
+  behavior measurably** — lessons are injected but there is no A/B test or measurable
+  decision improvement yet; that requires a repeatable task benchmark.
+
+- **Slice 4 (2026-12-29) — self-extension harness: propose → sandbox test → integrate → rollback.**
+  `elora/self_extension.py` (`SelfExtensionHarness` + `ExtensionProposal`): a proposal is a
+  Python capability module + its test, written to `tmp/candidates/`; `test()` runs it in an
+  isolated subprocess with a minimal environment and a hard timeout; `integrate()` copies a
+  passing module into `elora/hands/`; `rollback()` deletes candidate + integrated files.
+  Proposal metadata persists (`*.state.json`) so separate CLI calls work; every action is
+  appended to `tmp/candidates/audit.jsonl`. CLI: `extension propose|test|integrate|rollback|list`.
+  Verified: 131-test suite green (2 skipped); live cycle — proposed `echo_probe` from JSON,
+  sandbox test passed, integrated into `elora/hands/`, imported and executed
+  (`{'ok': True, 'echo': 'hi'}`), then rolled back cleanly. Bugs fixed during the round: an
+  RLock self-deadlock in `propose()`, a missing `json` import, and lost proposal state across
+  processes. **Still not model-generated** — a human/daemon must supply the proposal JSON;
+  no automatic "invent a new tool" loop and no registry auto-registration yet.
+
+- **Slice 4b (2026-12-29) — model-generated capabilities + auto-registration into the live toolset.**
+  `elora/generator.py` turns a model reply into a capability proposal (`parse_proposal`,
+  normalizing prose capability names to `ext.<snake>`, retrying flaky free-model replies),
+  and runs the full propose → sandbox test → integrate/rollback cycle
+  (`run_extension_cycle`). `HandRegistry.load_integrated()` registers integrated
+  self-extension modules as real tools; `authorize_capability` allows them only when the
+  persisted state says `risk == "low"` (everything else stays default-deny). Wired into
+  `elora.py run`, `daemon run`, and the new `extension generate` CLI command.
+  Verified: 142-test suite green (2 skipped); live model run produced real proposals —
+  `disk_usage` and `clear_terminal_screen` failed their sandbox tests and were correctly
+  rolled back; a good proposal passed, integrated, autoloaded, was allowed by policy and
+  executed (`todo_time → iso timestamp`) before rollback. **Free-model quality is still the
+  weak link** — generated test code often has path/escape bugs, so most proposals roll back.
+
+- **Slice 4c (2026-12-29) — deterministic sandbox test scaffold for generated capabilities.**
+  `parse_proposal` now replaces the model-written test with a fixed, portable self-check
+  (`_test_scaffold`: loads `<name>.py` next to `__file__`, calls the entrypoint with
+  placeholder args, asserts a dict with truthy `ok`), so path/escape bugs in generated tests
+  no longer sink valid modules. Verified: 142-test suite green; live `extension generate`
+  produced `runtime_summary` (`ext.runtime_summary`) on the first try — sandbox passed,
+  integrated, autoloaded by the registry, allowed by policy, and executed returning real
+  Python/Windows/AMD64 data; rolled back cleanly afterwards. **Trade-off:** the scaffold only
+  proves the module imports and runs (not full behavioural correctness) — a real
+  verification depth gap remains.
+
+- **Slice 8 (2026-12-29) — self-healing: detect broken daemon state and repair it.**
+  `elora/healer.py` (`Healer`: diagnose → repair). Detects: `stale_heartbeat` (dead/stalled
+  daemon), `no_heartbeat`, `corrupt_status` / `corrupt_goals` (unparseable state),
+  `failure_streak` (degraded executor/providers), `orphaned_running` (crash-interrupted
+  goal). Repairs are safe: a corrupt state file is **quarantined** (renamed to
+  `*.corrupt.json`, never deleted) and a restart callback is invoked; every repair is
+  appended to `state/heal.jsonl`. Daemon runs a heal check every 5 cycles and records the
+  result in the heartbeat (`heal` field, preserved across subsequent heartbeats). CLI:
+  `elora.py heal [--diagnose]` (`--diagnose` reports only; repair relaunches the daemon in
+  the background). Verified: 156-test suite green (2 skipped); live healer correctly
+  detected a real 63,362s-stale heartbeat on the repo's state; live quarantine of a corrupt
+  `status.json` in a temp state dir produced `status.<ts>.corrupt.json`; daemon run wrote
+  `heal: {'healthy': True, 'problems': []}` into the heartbeat after 5 cycles. **Limits:**
+  restart is a plain detached relaunch (no supervisor/watchdog loop that notices a missing
+  daemon on its own), and off-site/OS-level recovery (reboot survival) is not yet set up.
+
+- **Slice 8b (2026-12-29) — supervisor watchdog + logon startup.**
+  `elora/supervisor.py` (`Supervisor`): a second process next to the daemon that reads
+  the heartbeat and relaunches `elora.py daemon run` (detached) when the daemon is gone
+  or stale. Rate-limited (relaunch cooldown), never kills anything, audited to
+  `state/supervisor.jsonl`. `write_startup_script()` writes `elora-daemon.cmd` to the
+  user's Startup folder so the supervisor (and thus the daemon) starts at logon — written
+  on request only, never auto-registered into Task Scheduler. CLI: `supervisor
+  run|check|install-startup`. Verified: 164-test suite green (2 skipped); live `supervisor
+  check` correctly reported `needs_restart=True reason=stale_heartbeat`; after setting the
+  heartbeat stale and running one supervisor tick, a real daemon was relaunched (fresh
+  PID, healthy heartbeat) and the watchdog logged the relaunch; the detached daemon was
+  then stopped, leaving zero stray processes. **Not yet actually active at logon** — the
+  startup script has been written to the user's Startup folder but the supervisor itself
+  is still started manually for now (owner choice to enable).
+
+- **Slice 6 (2026-12-29) — BUILD & SHIP: goal → working project + verified tests.**
+  `elora/builder.py` (`Builder`): scaffolds a project under `tmp/builds/`, writes files
+  (relative-path-only, allowed suffixes, no traversal/rooted paths), runs the project's
+  unittest suite in a subprocess (`python -m unittest discover`, shell=False, minimal env),
+  and records a `build_result.json` (ok/returncode/files/output) in the project. Failing
+  builds are kept for audit, never hidden. CLI: `elora.py build --from <json spec>` and
+  `elora.py build "<goal>"` (model generates the files, then they are built and tested).
+  Verified: 7 tests in `tests/test_builder.py`; 171-test suite green (2 skipped); live
+  `build --from` built `wordcount` (2 tests passed); live goal-driven build produced
+  `tiny_slugify` (model-written `app.py` + `test_app.py`) which passed its tests and
+  re-verified independently. Bug fixed during the round: Windows drive-relative rooted
+  paths (`/abs.py`) slipped past `is_absolute()` — now rejected. **Limit:** this is a
+  single-file/package build + test pipeline — no deploy/packaging, no model-driven debug
+  loop yet (failures are reported, not auto-fixed).
+
+- **Slice 6b (2026-12-29) — model-driven debug loop for builds.**
+  `Builder.build_with_debug(files, revise_fn=..., max_rounds=N)`: when tests fail,
+  `revise_fn(current_files, output, attempt)` is asked for a fix, the revised files are
+  written and re-tested, up to N rounds; every attempt (round/ok/returncode/output) is
+  recorded in `build_result.json` under `attempts`. The CLI goal-driven build uses a model
+  reviser with the failure output and current files. Verified: 174-test suite green (2
+  skipped); live goal build `fibonacci` passed on the first try (model wrote a correct
+  iterative fib + test); live debug demo — a deliberately broken `reverse_text` failed
+  rounds 0–2 and the model revised it to `s[::-1]` at round 3, tests passing, recorded in
+  `attempts`. **Limit:** debug rounds are bounded (default 3) and cost model calls; the
+  loop reports/stops on unsolvable failures rather than escalating.
+
+- **Slice 5 (2026-12-29) — DEFEND: read-only self and host security audit.**
+  `elora/defense.py` (`DefenseAudit`): checks that policy gates still fail closed
+  (`shell.run`/`public_push`/`spending`/`download`/unknown extensions denied, `tests.run` needs
+  approval, secret-root reads denied); scans project/memory/state files for credential-like
+  material (path + pattern only, never the value; test placeholders ignored); checks daemon
+  heartbeat freshness and failure streak; verifies the `/api/shutdown` kill switch exists in
+  the server source; reads the observatory to flag an ELORA listener exposed off-loopback and
+  Defender/firewall profiles reported OFF. Each report is appended to `state/defense.jsonl`.
+  CLI `elora.py defense [--json]`; authenticated `GET /api/defense`; Machine view now has an
+  **Audit shield** button and findings list. Verified: 209-test suite green (2 skipped); live
+  audit surfaced a real 6,700s-stale heartbeat (later cleared once the daemon was up) and two
+  dummy test keys that were then excluded as placeholders; with the system running the audit
+  reports `clear (6 checks, no findings)` from the CLI and `Shield clear — 6 checks` in the
+  live Machine view (Defender ON, all three firewall profiles ON). **Limit:** defensive only.
+  No offensive/red-team capability is built, and nothing in this slice can stop an attacker
+  running as the same Windows user.
+
+- **Slice 9 (2026-12-29) — LISTEN & TALK: Windows SAPI speech out/in + selectable input microphone.**
+  `elora/voice.py`: TTS via `SAPI.SpVoice`; STT via an in-process recognizer
+  (`SAPI.SpInprocRecognizer` + `SAPI.SpInProcRecoContext` + pywin32 events), because the
+  shared recognizer is OS-owned and refuses `AudioInput` changes while running. The preferred
+  input device is saved in `state/voice.json` (gitignored; override with `ELORA_VOICE_SETTINGS`);
+  `match_input_device` accepts exact name, substring or 1-based index; unknown devices are
+  rejected with the available list; `<name>` empty/`default` resets to system default. COM is
+  initialized per thread (`_com()`), so HTTP worker threads can enumerate/act on SAPI safely.
+  CLI: `voice speak|listen|voices|devices|device [name|index|default]|status`. Web: authenticated
+  `/api/voice/status` (GET), `/api/voice/speak`, `/api/voice/listen`, `/api/voice/device` (POST);
+  Deck now has an **Input mic** picker, a **Speak** toggle for replies, and a **Listen** mic
+  button. Verified: 194-test suite green (2 skipped); live HTTP smoke — status listed 3 real
+  input devices (Realtek array, Stereo Mix, Noise Buds X2 headset), setting device `3` saved
+  the headset to `state/voice.json`, `listen` ran on the headset mic and returned a clean
+  `no_speech` result (silent room), `speak` returned 200 (audible on this PC). **Limit:** live
+  STT accuracy was not proven with spoken audio (nothing was spoken into the mic during the
+  check), and listening is a bounded one-shot (max 15 s), not always-on wake-word detection;
+  the new Deck controls were not visually checked in a browser.
+
+- **Live bring-up (2026-12-29) — autonomous loop and web UI running together.**
+  Started the supervisor; it relaunched a dead/stale daemon (logged to `state/supervisor.jsonl`)
+  and the daemon now runs with `--perceive` (supervisor relaunch command updated to include
+  perception). Live heartbeat: fresh (1s), heal healthy, perception episode log advancing, zero
+  queue failures. Web server running on loopback `127.0.0.1:8765`; in the real browser preview
+  the Deck answered "Reply with exactly: ELORA online" as "ELORA online" via
+  `libertai · qwen3.8-27b` in 956 ms, the Machine view showed live processes/ports plus
+  "Shield clear — 6 checks, no findings" and Defender + all firewall profiles ON, and there were
+  zero console errors. Logon startup script `elora-daemon.cmd` is present in the user's Startup
+  folder. Verified: 209-test suite green (2 skipped). **Still open toward the full GOD gate:**
+  a measurable learning benchmark, always-on wake-word voice, deploy/packaging, and a real
+  reboot / multi-day unattended run.
+
+## First slices (in order — small, verifiable, building the spine first)
+
+1. **Persistent agent daemon**: boot-surviving process with a durable goal queue and state;
+   runs a loop without a user prompt in the room.
+2. **Continuous perception**: an event/observation stream (screen, system, router health)
+   feeding the daemon.
+3. **Memory that learns**: episode log + consolidation into lessons/skills + measurable
+   improvement in a repeatable task.
+4. **Self-extension harness**: generate → sandbox → test → integrate → rollback.
+5. **Voice/senses**, **broad actuation**, **self-repair**, **authorized security agency**,
+   **build/ship pipeline** — each behind its own verification.

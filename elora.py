@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -280,6 +281,7 @@ def _cmd_run(args) -> int:
         PERSONA_PATH, PROFILE_PATH if not args.no_memory else None, include_memory=not args.no_memory
     )
     registry = build_default_registry()
+    registry.load_integrated()
     out = run_goal(
         goal=args.goal,
         router=router,
@@ -296,6 +298,556 @@ def _cmd_run(args) -> int:
     if out.get("blocked"):
         print(f"Blocked: {out['blocked']}")
     return 0 if out["status"] == "done" else 1
+
+
+def _daemon_paths() -> tuple[Path, Path]:
+    state_dir = ROOT / "state"
+    return state_dir / "goals.json", state_dir / "status.json"
+
+
+def _build_perception(queue, *, reflex: bool = False):
+    """Build the Perception object; the model reflector is opt-in so perception works offline."""
+    from elora.perception import Perception, make_model_reflex, make_system_checklist
+
+    reflex_fn = None
+    if reflex:
+        from elora.router import RequestPolicy
+
+        router, lanes, _policy, _breaker = _build_router()
+        approved = {
+            t.provider
+            for targets in lanes.values()
+            for t in targets
+            if t.enabled and t.billing_verified_at and t.data_policy_reviewed
+        }
+        rp = RequestPolicy(frozenset(approved), frozenset({"chat", "memory"}))
+        reflex_fn = make_model_reflex(router, rp)
+    return Perception(
+        queue,
+        state_dir=queue.path.parent,
+        checklist=make_system_checklist(),
+        reflex_fn=reflex_fn,
+    )
+
+
+def _cmd_daemon(args) -> int:
+    from elora.daemon import Daemon, GoalQueue
+
+    goals_path, status_path = _daemon_paths()
+    queue = GoalQueue(goals_path)
+    action = args.daemon_action
+    if action == "add":
+        hands = [g.strip() for g in (args.hands or "").split(",") if g.strip()]
+        goal = queue.enqueue(args.title, lane=args.lane, hands=hands, max_attempts=args.attempts)
+        print(f"Queued {goal['id']} (lane={goal['lane']}, hands={','.join(goal['hands']) or 'none'})")
+        return 0
+    if action == "list":
+        goals = queue.list()
+        if not goals:
+            print("Goal queue is empty.")
+            return 0
+        for g in goals:
+            origin = f", origin={g['origin']}" if g.get("origin") else ""
+            print(f"{g['id']}  [{g['status']}]  {g['title'][:72]}  (lane={g['lane']}, attempts={g['attempts']}/{g['max_attempts']}{origin})")
+        return 0
+    if action == "status":
+        import time as _time
+
+        st = Daemon(queue, status_path).read_status()
+        if not st:
+            print("No daemon heartbeat yet — run 'daemon run' to start it.")
+            return 0
+        age = int(_time.time()) - int(st.get("updated_ts") or 0)
+        print(f"pid={st.get('pid')} cycles={st.get('cycles')} last_outcome={st.get('last_outcome', '-')} heartbeat_age={age}s")
+        print("queue: " + ", ".join(f"{k}={v}" for k, v in (st.get("queue") or {}).items()))
+        perc = st.get("perception")
+        if isinstance(perc, dict):
+            print(f"perception: findings={len(perc.get('findings') or [])} generated={list((perc.get('generated_keys') or {}).keys())}")
+        return 0
+    if action == "perceive":
+        import json as _json
+
+        perception = _build_perception(queue, reflex=bool(args.reflex))
+        obs = perception.perceive()
+        print(f"Observed: queue={obs.get('queue')} last_outcome={obs.get('last_outcome') or '-'} failures={obs.get('consecutive_failures', 0)}")
+        for f in obs.get("findings") or []:
+            print(f"  noticed [{f.get('key')}]: {f.get('message')}")
+        for key, ts in (obs.get("generated_keys") or {}).items():
+            print(f"  generated goal for [{key}] at {ts}")
+        if not obs.get("findings"):
+            print("  nothing wrong — no self-generated goals.")
+        if args.once:
+            return 0
+        every = max(5.0, float(args.interval))
+        print(f"Perceiving every {every:.0f}s. Ctrl+C to stop.")
+        try:
+            while True:
+                time.sleep(every)
+                obs = perception.perceive()
+                for f in obs.get("findings") or []:
+                    print(f"  noticed [{f.get('key')}]: {f.get('message')}")
+        except KeyboardInterrupt:
+            return 0
+    if action == "episodes":
+        from elora.perception import Perception
+
+        perception = Perception(queue, state_dir=goals_path.parent)
+        episodes = perception.recent_episodes(limit=max(1, int(args.limit or 10)))
+        if not episodes:
+            print("No perception episodes recorded yet.")
+            return 0
+        for ep in episodes:
+            ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(ep.get("ts") or 0)))
+            print(f"{ts}  queue={ep.get('queue')}  findings={len(ep.get('findings') or [])}  generated={list((ep.get('generated_keys') or {}).keys())}")
+        return 0
+    # action == "run"
+    from elora.daemon import make_goal_executor
+    from elora.hands.registry import build_default_registry
+    from elora.learning import LearningStore
+    from elora.persona import build_system_prompt
+    from elora.router import RequestPolicy
+
+    router, lanes, policy, _breaker = _build_router()
+    approved = {
+        t.provider
+        for targets in lanes.values()
+        for t in targets
+        if t.enabled and t.billing_verified_at and t.data_policy_reviewed
+    }
+    rp = RequestPolicy(frozenset(approved), frozenset({"chat", "memory"}))
+    system_prompt = build_system_prompt(PERSONA_PATH, PROFILE_PATH, include_memory=True)
+    learning = LearningStore(goals_path.parent)
+    registry = build_default_registry()
+    integrated = registry.load_integrated()
+    if integrated:
+        print(f"Loaded {len(integrated)} integrated extension capability: {', '.join(integrated)}")
+    executor = make_goal_executor(router, registry, policy, rp, system_prompt, learning_store=learning)
+    daemon = Daemon(queue, status_path)
+    perceive = None
+    if args.perceive:
+        perception = _build_perception(queue, reflex=bool(args.reflex))
+        perceive = perception.perceive
+    mode = "perception+goals" if perceive else "goals"
+    print(f"ELORA daemon running (mode={mode}, goals={len(queue.list())}). Ctrl+C to stop.")
+    daemon.run_forever(
+        executor,
+        poll_interval_s=args.poll_interval,
+        max_cycles=args.max_cycles,
+        perceive=perceive,
+        heal_every=5,
+    )
+    return 0
+
+
+def _cmd_heal(args) -> int:
+    from elora.healer import Healer
+
+    goals_path, _ = _daemon_paths()
+    healer = Healer(goals_path.parent)
+    report = healer.repair(restart_fn=None if args.diagnose else _start_daemon_restart)
+    if report["healthy"]:
+        print("ELORA is healthy — no healing needed.")
+        return 0
+    for p in report["problems"]:
+        print(f"  [{p['severity']}] {p['key']}: {p['message']}")
+    for a in report["actions"]:
+        print(f"  action: {a}")
+    return 0
+
+
+def _cmd_defense(args) -> int:
+    import json as _json
+
+    from elora.defense import DefenseAudit
+    from elora.observatory import collect_observatory
+
+    _r, _l, policy, _b = _build_router()
+    audit = DefenseAudit(
+        ROOT,
+        ROOT / "state",
+        policy,
+        memory_dir=MEMORY_DIR,
+        observatory_fn=lambda: collect_observatory(policy, MEMORY_DIR, force=True),
+    )
+    report = audit.audit()
+    if getattr(args, "json", False):
+        print(_json.dumps(report, ensure_ascii=True))
+        return 0
+    if report["healthy"]:
+        print(f"ELORA defense audit: clear ({len(report['checks'])} checks, no findings).")
+    else:
+        print(f"ELORA defense audit: {len(report['findings'])} finding(s).")
+        for f in report["findings"]:
+            print(f"  [{f['severity']}] {f['key']}: {f['message']}")
+    for n in report.get("notes") or []:
+        print(f"  note: {n}")
+    return 0
+
+
+def _cmd_build(args) -> int:
+    import json as _json
+
+    from elora.builder import BuildError, Builder
+
+    workspace = ROOT / "tmp" / "builds"
+    workspace.mkdir(parents=True, exist_ok=True)
+    if args.build_source:
+        src = Path(args.build_source)
+        if not src.is_file():
+            print(f"Build spec not found: {src}", file=sys.stderr)
+            return 1
+        try:
+            data = _json.loads(src.read_text(encoding="utf-8"))
+        except _json.JSONDecodeError as exc:
+            print(f"Invalid build spec: {exc}", file=sys.stderr)
+            return 1
+        name = str(data.get("name") or "app")
+        try:
+            builder = Builder(workspace)
+            result = builder.build(data.get("files") or {}, name=name, timeout_s=args.timeout)
+        except BuildError as exc:
+            print(f"Build rejected: {exc}", file=sys.stderr)
+            return 1
+        print(f"Built {name}: ok={'True' if result['ok'] else 'False'} (tests {'passed' if result['ok'] else 'FAILED'})")
+        print(f"  dir: {builder.project_dir}")
+        print(f"  files: {', '.join(result['files'])}")
+        if not result["ok"]:
+            print(result["output"][:800], file=sys.stderr)
+        return 0 if result["ok"] else 1
+    # goal-driven build: model generates the files
+    from elora.router import RequestPolicy
+
+    router, lanes, _policy, _breaker = _build_router()
+    approved = {
+        t.provider
+        for targets in lanes.values()
+        for t in targets
+        if t.enabled and t.billing_verified_at and t.data_policy_reviewed
+    }
+    rp = RequestPolicy(frozenset(approved), frozenset({"chat", "memory"}))
+    prompt = (
+        "You are ELORA's software builder. Given a goal, reply with STRICT JSON only:\n"
+        '{"name":"project_name","files":{"app.py":"...","test_app.py":"..."}}\n'
+        "Requirements: stdlib only, no network, no subprocess, no destructive operations. "
+        "Include a unittest test file (test_*.py) that imports the module by name (PYTHONPATH "
+        "is the project dir) and asserts real behaviour. Keep it small and correct.\n"
+        "Goal: " + args.goal
+    )
+    res = router.ask([{"role": "user", "content": prompt}], lane="coding", request_policy=rp)
+    if not getattr(res, "ok", False):
+        print(f"Model call failed: {getattr(res, 'error_code', 'unknown')}", file=sys.stderr)
+        return 1
+    text = (res.text or "").strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[:-3]
+    try:
+        data = _json.loads(text or "{}")
+    except _json.JSONDecodeError:
+        print("Model did not return valid JSON for the build.", file=sys.stderr)
+        return 1
+    name = str(data.get("name") or "app")
+    try:
+        builder = Builder(workspace)
+    except BuildError as exc:
+        print(f"Build rejected: {exc}", file=sys.stderr)
+        return 1
+
+    def _revise(current_files, output, attempt):
+        # Ask the model to fix the failing build, scoped strictly to this project.
+        fix_prompt = (
+            "You are ELORA's software debugger. The project below failed its tests. "
+            "Reply with STRICT JSON only: {\"files\": {<relative path>: <full file content>}} "
+            "containing ONLY the files you are changing. Keep it stdlib-only, small, correct.\n"
+            f"GOAL: {args.goal}\n"
+            f"ATTEMPT: {attempt}\n"
+            f"CURRENT FILES:\n{_json.dumps(current_files, ensure_ascii=True)[:6000]}\n"
+            f"FAILURE OUTPUT:\n{str(output)[:2000]}"
+        )
+        r = router.ask([{"role": "user", "content": fix_prompt}], lane="coding", request_policy=rp)
+        if not getattr(r, "ok", False):
+            return None
+        t = (r.text or "").strip()
+        if t.startswith("```"):
+            t = t.split("\n", 1)[1] if "\n" in t else ""
+            if t.rstrip().endswith("```"):
+                t = t.rstrip()[:-3]
+        try:
+            fix = _json.loads(t or "{}")
+        except _json.JSONDecodeError:
+            return None
+        return fix.get("files") if isinstance(fix, dict) else None
+
+    try:
+        result = builder.build_with_debug(data.get("files") or {}, revise_fn=_revise, name=name, max_rounds=args.debug_rounds, timeout_s=args.timeout)
+    except BuildError as exc:
+        print(f"Build rejected: {exc}", file=sys.stderr)
+        return 1
+    print(f"Built {name}: ok={'True' if result['ok'] else 'False'} (tests {'passed' if result['ok'] else 'FAILED'}) after {result.get('rounds', 0)} debug round(s)")
+    print(f"  dir: {builder.project_dir}")
+    print(f"  files: {', '.join(result['files'])}")
+    if not result["ok"]:
+        print(result["output"][:800], file=sys.stderr)
+    return 0 if result["ok"] else 1
+
+
+def _cmd_voice(args) -> int:
+    from elora.voice import list_input_devices, list_voices, listen, set_preferred_input_device, speak, status
+
+    if args.voice_action == "device":
+        want = (args.text or "").strip()
+        if want:
+            res = set_preferred_input_device(want)
+            if not res.get("ok"):
+                print(f"Input device rejected: {res.get('error')}", file=sys.stderr)
+                for i, name in enumerate(res.get("available") or [], 1):
+                    print(f"  {i}. {name}", file=sys.stderr)
+                return 1
+            chosen = res.get("input_device") or "system default"
+            print(f"Preferred input device: {chosen}")
+            return 0
+        st = status()
+        pref = st.get("preferred_input_device") or ""
+        print(f"Preferred input device: {pref or '(system default)'}")
+        devices = st.get("input_devices") or []
+        if not devices:
+            print("No audio input devices detected.")
+        for i, name in enumerate(devices, 1):
+            print(f"  {i}. {name}{'  [selected]' if name == pref else ''}")
+        print("Change: python elora.py voice device <name-or-number>  (or 'default' to reset)")
+        return 0
+    if args.voice_action == "voices":
+        for v in list_voices():
+            print(v)
+        return 0
+    if args.voice_action == "devices":
+        for d in list_input_devices():
+            print(d)
+        return 0
+    if args.voice_action == "status":
+        import json as _json
+
+        print(_json.dumps(status(), ensure_ascii=True))
+        return 0
+    if args.voice_action == "speak":
+        res = speak(args.text, voice_name=args.voice, rate=args.rate)
+        if not res["ok"]:
+            print(f"TTS failed: {res.get('error')}", file=sys.stderr)
+            return 1
+        print(f"Spoke: {res['spoken'][:120]}")
+        return 0
+    if args.voice_action == "listen":
+        res = listen(timeout_s=args.timeout, device=args.device or None)
+        if not res["ok"]:
+            print(f"STT: {res.get('error')}", file=sys.stderr)
+            return 1
+        if res.get("device"):
+            print(f"[{res['device']}] {res['heard']}", file=sys.stderr)
+        print(res["heard"])
+        return 0
+    return 0
+
+
+def _cmd_supervisor(args) -> int:
+    from elora.supervisor import Supervisor, write_startup_script
+
+    goals_path, _ = _daemon_paths()
+    if args.supervisor_action == "install-startup":
+        script = write_startup_script(ROOT, state_dir=goals_path.parent)
+        print(f"Wrote {script}")
+        print("It runs at logon on this user's account. Remove it to disable.")
+        return 0
+    if args.supervisor_action == "check":
+        sup = Supervisor(goals_path.parent, root=ROOT, stale_heartbeat_s=args.stale)
+        needed, reason = sup.needs_restart()
+        print(f"needs_restart={needed} reason={reason or '-'}")
+        return 0
+    # action == "run"
+    sup = Supervisor(goals_path.parent, root=ROOT, stale_heartbeat_s=args.stale, check_interval_s=args.interval)
+    print(f"ELORA supervisor watching {goals_path.parent} (interval={args.interval}s). Ctrl+C to stop.")
+    try:
+        sup.run_forever(max_ticks=args.max_ticks)
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+def _start_daemon_restart() -> None:
+    """Relaunch the daemon in the background as a detached process."""
+    import subprocess
+
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen(
+        [sys.executable, "-B", str(ROOT / "elora.py"), "daemon", "run", "--perceive"],
+        cwd=str(ROOT),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=flags,
+        close_fds=True,
+    )
+
+
+def _cmd_learning(args) -> int:
+    from elora.learning import LearningStore
+
+    goals_path, _ = _daemon_paths()
+    learning = LearningStore(goals_path.parent)
+    if args.learning_action == "stats":
+        stats = learning.stats()
+        if not stats:
+            print("No learning episodes recorded yet — run 'daemon run' first.")
+            return 0
+        for key, lesson in sorted(stats.items(), key=lambda kv: -kv[1].get("total", 0)):
+            print(f"[{key}] {lesson.get('done', 0)}/{lesson.get('total', 0)} done, success rate {lesson.get('success_rate', 0):.0%}")
+            if lesson.get("common_error"):
+                print(f"  common error: {lesson['common_error'][:120]}")
+            if lesson.get("latest_summary"):
+                print(f"  last: {lesson['latest_summary'][:120]}")
+        return 0
+    if args.learning_action == "consolidate":
+        lessons = learning.consolidate()
+        print(f"Consolidated {len(lessons)} origin categories into memory/lessons.json.")
+        for key, lesson in sorted(lessons.items(), key=lambda kv: -kv[1].get("total", 0)):
+            print(f"  {key}: {lesson.get('done', 0)}/{lesson.get('total', 0)} done ({lesson.get('success_rate', 0):.0%})")
+        return 0
+    if args.learning_action == "prompt":
+        addition = learning.system_prompt_addition()
+        if addition:
+            print(addition)
+        else:
+            print("(no lessons yet)")
+        return 0
+    if args.learning_action == "episodes":
+        eps = learning.episodes(limit=max(1, int(args.limit or 20)))
+        if not eps:
+            print("No episodes recorded yet.")
+            return 0
+        for ep in eps:
+            ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(ep.get("ts") or 0)))
+            print(f"{ts}  [{ep.get('origin') or 'manual'}] {ep.get('status')} {ep.get('title', '')[:60]}")
+        return 0
+    return 0
+
+
+def _cmd_extension(args) -> int:
+    import json
+
+    from elora.self_extension import ExtensionProposal, SelfExtensionHarness
+
+    harness = SelfExtensionHarness(ROOT)
+    if args.extension_action == "list":
+        props = harness.list_proposals()
+        if not props:
+            print("No extension proposals yet.")
+            return 0
+        for p in props:
+            print(f"{p['name']}  [{p['status']}]  capability={p['capability']} group={p['group']}")
+            if p.get("error"):
+                print(f"  error: {p['error'][:120]}")
+        return 0
+    if args.extension_action == "propose":
+        # In v1, proposals come from a file (the daemon or a human writes it).
+        # The file must be a JSON dict with: name, source_code, test_code, capability?, group?, risk?, schema?, required_args?, func_name?
+        src = Path(args.source)
+        if not src.is_file():
+            print(f"Source file not found: {src}", file=sys.stderr)
+            return 1
+        try:
+            data = json.loads(src.read_text(encoding="utf-8"))
+            proposal = ExtensionProposal(
+                name=data["name"],
+                source_code=data["source_code"],
+                test_code=data["test_code"],
+                capability=data.get("capability", ""),
+                group=data.get("group", "system"),
+                risk=data.get("risk", "low"),
+                schema=data.get("schema", {}),
+                required_args=tuple(data.get("required_args", ())),
+                func_name=data.get("func_name", "run"),
+            )
+            harness.propose(proposal)
+            print(f"Proposed {proposal.name} (capability={proposal.capability} group={proposal.group})")
+            return 0
+        except (json.JSONDecodeError, KeyError, OSError) as exc:
+            print(f"Invalid proposal file: {exc}", file=sys.stderr)
+            return 1
+    if args.extension_action == "generate":
+        from elora.generator import generate_proposal, run_extension_cycle
+        from elora.learning import LearningStore
+        from elora.router import RequestPolicy
+
+        router, lanes, _policy, _breaker = _build_router()
+        approved = {
+            t.provider
+            for targets in lanes.values()
+            for t in targets
+            if t.enabled and t.billing_verified_at and t.data_policy_reviewed
+        }
+        rp = RequestPolicy(frozenset(approved), frozenset({"chat", "memory"}))
+        goals_path, _ = _daemon_paths()
+        lessons = LearningStore(goals_path.parent).load_lessons()
+        findings = [
+            {"message": f"{key}: {lesson.get('common_error') or lesson.get('latest_summary', '')}"}
+            for key, lesson in lessons.items()
+        ]
+        data = generate_proposal(router, rp, lane="coding", findings=findings)
+        if not data:
+            print("Model did not return a valid capability proposal.", file=sys.stderr)
+            return 1
+        result = run_extension_cycle(harness, data, timeout_s=args.timeout)
+        print(f"{result['status']}: {result['name']} (capability={data.get('capability', '')})")
+        if result["status"] != "integrated":
+            print(f"reason: {result.get('reason', '')}", file=sys.stderr)
+            return 1
+        print(f"Integrated {result['name']} — registered capability: {result['capability']}")
+        return 0
+    if args.extension_action == "test":
+        name = args.name
+        if not name:
+            print("Missing --name", file=sys.stderr)
+            return 1
+        try:
+            ok = harness.test(name, timeout_s=args.timeout)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        proposal = harness.get_proposal(name)
+        if ok:
+            print(f"Tests passed for {name}.")
+        else:
+            print(f"Tests failed for {name}: {proposal.error if proposal else 'unknown'}", file=sys.stderr)
+            if proposal and proposal.test_output:
+                print(proposal.test_output[:500], file=sys.stderr)
+        return 0 if ok else 1
+    if args.extension_action == "integrate":
+        name = args.name
+        if not name:
+            print("Missing --name", file=sys.stderr)
+            return 1
+        try:
+            ok = harness.integrate(name)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        if ok:
+            print(f"Integrated {name} into elora/hands/.")
+        else:
+            print(f"Integration failed for {name}.", file=sys.stderr)
+        return 0 if ok else 1
+    if args.extension_action == "rollback":
+        name = args.name
+        if not name:
+            print("Missing --name", file=sys.stderr)
+            return 1
+        try:
+            harness.rollback(name)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(f"Rolled back {name}.")
+        return 0
+    return 0
 
 
 def _cmd_check(_args) -> int:
@@ -342,6 +894,56 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--lane", default="coding")
     p_run.add_argument("--no-memory", action="store_true")
 
+    p_dmn = sub.add_parser("daemon", help="Persistent autonomous goal daemon (GOD Goal slice 1)")
+    p_dmn.add_argument("daemon_action", choices=["add", "list", "run", "status", "perceive", "episodes"])
+    p_dmn.add_argument("title", nargs="?", default="", help="Goal text for 'daemon add'")
+    p_dmn.add_argument("--lane", default="coding")
+    p_dmn.add_argument("--hands", default="", help="Comma-separated enabled hand groups")
+    p_dmn.add_argument("--attempts", type=int, default=3, help="Max attempts per goal")
+    p_dmn.add_argument("--poll-interval", type=float, default=2.0)
+    p_dmn.add_argument("--max-cycles", type=int, default=None, help="Stop after N cycles (testing)")
+    p_dmn.add_argument("--perceive", action="store_true", help="Observe and self-generate goals every cycle")
+    p_dmn.add_argument("--reflex", action="store_true", help="Let a model reflex add goal ideas (needs --perceive)")
+    p_dmn.add_argument("--once", action="store_true", help="Perceive a single time (daemon perceive)")
+    p_dmn.add_argument("--interval", type=float, default=30.0, help="Seconds between perceptions")
+    p_dmn.add_argument("--limit", type=int, default=10, help="Episodes to show (daemon episodes)")
+
+    p_learn = sub.add_parser("learning", help="Inspect daemon learning: episodes, lessons, stats (GOD Goal slice 3)")
+    p_learn.add_argument("learning_action", choices=["episodes", "stats", "consolidate", "prompt"])
+    p_learn.add_argument("--limit", type=int, default=20, help="Episodes to show")
+
+    p_ext = sub.add_parser("extension", help="Self-extension harness: propose, test, integrate, rollback (GOD Goal slice 4)")
+    p_ext.add_argument("extension_action", choices=["propose", "test", "integrate", "rollback", "list", "generate"])
+    p_ext.add_argument("--source", default="", help="JSON proposal file for 'propose'")
+    p_ext.add_argument("--name", default="", help="Proposal name for test/integrate/rollback")
+    p_ext.add_argument("--timeout", type=float, default=30.0, help="Test timeout in seconds")
+
+    p_heal = sub.add_parser("heal", help="Diagnose and repair daemon state (GOD Goal slice 8 / HEAL)")
+    p_heal.add_argument("--diagnose", action="store_true", help="Report problems without repairing")
+
+    p_sup = sub.add_parser("supervisor", help="Watchdog that relaunches a dead daemon (GOD Goal slice 8b)")
+    p_sup.add_argument("supervisor_action", choices=["run", "check", "install-startup"])
+    p_sup.add_argument("--interval", type=float, default=15.0, help="Seconds between watchdog ticks")
+    p_sup.add_argument("--stale", type=int, default=120, help="Heartbeat age (s) considered stale")
+    p_sup.add_argument("--max-ticks", type=int, default=None, help="Stop after N ticks (testing)")
+
+    p_voice = sub.add_parser("voice", help="Speak and listen through Windows SAPI (GOD Goal slice 9 / LISTEN & TALK)")
+    p_voice.add_argument("voice_action", choices=["speak", "listen", "voices", "devices", "device", "status"])
+    p_voice.add_argument("text", nargs="?", default="", help="Text to speak ('speak') or device name/index to save ('device')")
+    p_voice.add_argument("--voice", default="", help="Voice name substring (e.g. Zira)")
+    p_voice.add_argument("--device", default="", help="Input device name substring (e.g. Headset)")
+    p_voice.add_argument("--rate", type=int, default=0, help="Speech rate -10..10")
+    p_voice.add_argument("--timeout", type=float, default=6.0, help="Listen timeout in seconds")
+
+    p_defense = sub.add_parser("defense", help="Read-only self and host security audit (GOD Goal slice 5 / DEFEND)")
+    p_defense.add_argument("--json", action="store_true", help="Print the full report as JSON")
+
+    p_build = sub.add_parser("build", help="Build a small project and verify its tests (GOD Goal slice 6 / BUILD)")
+    p_build.add_argument("goal", nargs="?", default="", help="Build goal text (model generates files)")
+    p_build.add_argument("--from", dest="build_source", default="", help="JSON build spec file (name + files)")
+    p_build.add_argument("--timeout", type=float, default=30.0, help="Test timeout in seconds")
+    p_build.add_argument("--debug-rounds", type=int, default=3, help="Model fix attempts on failing tests")
+
     args = parser.parse_args(argv)
     dispatch = {
         "lanes": _cmd_lanes,
@@ -353,6 +955,14 @@ def main(argv: list[str] | None = None) -> int:
         "memory": _cmd_memory,
         "serve": _cmd_serve,
         "run": _cmd_run,
+        "daemon": _cmd_daemon,
+        "learning": _cmd_learning,
+        "extension": _cmd_extension,
+        "heal": _cmd_heal,
+        "defense": _cmd_defense,
+        "supervisor": _cmd_supervisor,
+        "build": _cmd_build,
+        "voice": _cmd_voice,
     }
     try:
         return dispatch[args.cmd](args)

@@ -13,6 +13,9 @@
   const historyNewBtn = document.getElementById("history-new-btn");
   const historyList = document.getElementById("history-list");
   const armChip = document.querySelector(".arm-chip");
+  const topbarView = document.getElementById("topbar-view");
+  const screenStage = document.getElementById("screen-stage");
+  const VIEW_LABELS = { deck: "Deck", hands: "Eyes & Hands", brain: "Brain", machine: "Machine" };
   const viewTabs = Array.from(document.querySelectorAll(".view-tab"));
   const views = {
     deck: document.getElementById("view-deck"),
@@ -34,6 +37,9 @@
   const form = document.getElementById("chat-form");
   const input = document.getElementById("prompt-input");
   const sendBtn = document.getElementById("send-btn");
+  const voiceReplyBox = document.getElementById("voice-reply");
+  const micSelect = document.getElementById("mic-select");
+  const listenBtn = document.getElementById("listen-btn");
 
   // Eyes & Hands controls
   const captureBtn = document.getElementById("capture-btn");
@@ -59,6 +65,8 @@
   const anatomyList = document.getElementById("anatomy-list");
   const resourceStats = document.getElementById("resource-stats");
   const defenseBadges = document.getElementById("defense-badges");
+  const defenseFindings = document.getElementById("defense-findings");
+  const defenseRefreshBtn = document.getElementById("defense-refresh-btn");
   const procsBody = document.getElementById("procs-body");
   const portsBody = document.getElementById("ports-body");
 
@@ -132,7 +140,16 @@
         archBtn.type = "button";
         archBtn.className = "history-archive";
         archBtn.title = "Archive chat";
-        archBtn.textContent = "×";
+        archBtn.setAttribute("aria-label", "Archive chat");
+        const archIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        archIcon.setAttribute("class", "icon icon-archive");
+        archIcon.setAttribute("viewBox", "0 0 24 24");
+        archIcon.setAttribute("aria-hidden", "true");
+        archIcon.setAttribute("focusable", "false");
+        const archPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        archPath.setAttribute("d", "M4 7h16M10 7V4.5h4V7M6.5 7l1 12.5h9l1-12.5M10 11v5M14 11v5");
+        archIcon.appendChild(archPath);
+        archBtn.appendChild(archIcon);
         archBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           archiveSession(s.id);
@@ -225,13 +242,20 @@
   function switchView(name) {
     if (!views[name]) return;
     for (const tab of viewTabs) {
-      tab.classList.toggle("is-active", tab.dataset.view === name);
+      const on = tab.dataset.view === name;
+      tab.classList.toggle("is-active", on);
+      tab.setAttribute("aria-selected", on ? "true" : "false");
+      tab.tabIndex = on ? 0 : -1;
     }
     for (const [k, el] of Object.entries(views)) {
       el.classList.toggle("is-active", k === name);
     }
+    if (topbarView) topbarView.textContent = VIEW_LABELS[name] || name;
     if (name === "brain") renderBrain();
-    if (name === "machine") loadObservatory();
+    if (name === "machine") {
+      loadObservatory();
+      loadDefense();
+    }
     if (name === "hands") loadWindows();
   }
 
@@ -456,6 +480,12 @@
         brainGrid.appendChild(card);
       }
     }
+    if (!brainGrid.firstChild) {
+      const p = document.createElement("p");
+      p.className = "muted-note";
+      p.textContent = "No lanes reported yet. Press Refresh to ask the router again.";
+      brainGrid.appendChild(p);
+    }
     brainSummary.textContent = `${live} live / ${total} configured models — click any live card to pin it in Deck.`;
   }
 
@@ -499,23 +529,24 @@
       const prov = data.provider || "none";
       const mod = data.model || "none";
       const lat = typeof data.latency_ms === "number" ? `${data.latency_ms}ms` : "-";
-      const chain = fb.length > 0 ? `${fb.join(" → ")} ⟶ ${prov}:${mod} (${lat})` : `${prov}:${mod} (${lat})`;
+      const chain = fb.length > 0 ? `${fb.join(" → ")} → ${prov}:${mod} (${lat})` : `${prov}:${mod} (${lat})`;
 
       if (data.ok) {
         traceText.textContent = chain;
         setStatus(`${prov} · ${lat}`, fb.length > 0 ? "warn" : "ok");
         appendMessage("assistant", data.text || "", `${prov} · ${mod} · ${lat}`);
+        if (voiceReplyBox && voiceReplyBox.checked && data.text) speakText(data.text);
         if (!noMemoryBox.checked) loadSessions();
       } else {
         const err = data.error_code || data.outcome || `http_${resp.status}`;
         traceText.textContent = `${chain} · ${err}`;
         setStatus(err, "err");
-        appendMessage("system", `Request failed: ${err}`, chain);
+        appendMessage("system", `Request failed: ${err}. Try another lane or pin a different model in Brain, then send again.`, chain);
       }
     } catch (_err) {
       traceText.textContent = "Network error communicating with server";
       setStatus("Error", "err");
-      appendMessage("system", "Network error communicating with ELORA server.", "");
+      appendMessage("system", "Network error communicating with the ELORA server. Check that it is still running, then try again.", "");
     } finally {
       clearInterval(routeTimer);
       routeTimer = null;
@@ -525,6 +556,86 @@
         sendBtn.disabled = false;
         input.focus();
       }
+    }
+  }
+
+  function speakText(text) {
+    const clean = String(text || "").slice(0, 2000);
+    if (!clean.trim()) return;
+    fetch("/api/voice/speak", {
+      method: "POST",
+      headers: apiHeaders(true),
+      body: JSON.stringify({ text: clean }),
+    })
+      .then((resp) => resp.json())
+      .then((data) => {
+        if (!data.ok) showBanner(`Voice failed: ${data.error || data.error_code || "tts"}`, true);
+      })
+      .catch(() => {});
+  }
+
+  async function loadVoiceStatus() {
+    if (!micSelect && !listenBtn) return;
+    try {
+      const resp = await fetch("/api/voice/status", { method: "GET", headers: apiHeaders(false) });
+      if (handleAuthStatus(resp.status) || !resp.ok) return;
+      const data = await resp.json();
+      if (!data.ok) return;
+      const devices = Array.isArray(data.input_devices) ? data.input_devices : [];
+      if (micSelect) {
+        clearEl(micSelect);
+        const auto = document.createElement("option");
+        auto.value = "";
+        auto.textContent = "System default";
+        micSelect.appendChild(auto);
+        for (const d of devices) {
+          const opt = document.createElement("option");
+          opt.value = d;
+          opt.textContent = d;
+          micSelect.appendChild(opt);
+        }
+        const pref = data.preferred_input_device || "";
+        micSelect.value = devices.includes(pref) ? pref : "";
+      }
+      if (listenBtn) {
+        listenBtn.disabled = !data.stt;
+        listenBtn.title = data.stt ? "Listen to the selected microphone" : "No microphone input detected on this PC";
+      }
+      if (voiceReplyBox && !data.tts) {
+        voiceReplyBox.checked = false;
+        voiceReplyBox.disabled = true;
+      }
+    } catch (_err) {
+      // Voice is optional; keep the chat usable if status fails.
+    }
+  }
+
+  async function listenOnce() {
+    if (!listenBtn || busy || stopped) return;
+    listenBtn.disabled = true;
+    listenBtn.classList.add("is-listening");
+    showBanner("Listening… speak now.", false);
+    try {
+      const resp = await fetch("/api/voice/listen", {
+        method: "POST",
+        headers: apiHeaders(true),
+        body: JSON.stringify({ timeout: 6 }),
+      });
+      if (handleAuthStatus(resp.status)) return;
+      const data = await resp.json();
+      if (data.ok && data.heard) {
+        showBanner(`Heard: ${data.heard}`, false);
+        input.value = data.heard;
+        form.requestSubmit();
+      } else {
+        const msg = data.error || (data.error_code === "no_speech" ? "No speech recognized." : "Voice input failed.");
+        showBanner(`Listen: ${msg}`, true);
+      }
+    } catch (_err) {
+      showBanner("Listen failed.", true);
+    } finally {
+      listenBtn.classList.remove("is-listening");
+      listenBtn.disabled = false;
     }
   }
 
@@ -689,7 +800,11 @@
       clearEl(defenseBadges);
       const def = document.createElement("span");
       def.className = `state-badge ${d.defender.realtime ? "state-live" : "state-cool"}`;
-      def.textContent = d.defender.realtime ? "Defender: ON" : `Defender: ${d.defender.realtime}`;
+      if (d.defender.realtime === null || typeof d.defender.realtime === "undefined") {
+        def.textContent = "Defender: unknown";
+      } else {
+        def.textContent = d.defender.realtime ? "Defender: ON" : "Defender: OFF";
+      }
       defenseBadges.appendChild(def);
       for (const f of d.firewall || []) {
         const fb = document.createElement("span");
@@ -697,8 +812,23 @@
         fb.textContent = `FW ${f.name}: ${f.enabled ? "ON" : "OFF"}`;
         defenseBadges.appendChild(fb);
       }
+      if (d.probe_error) {
+        const pe = document.createElement("span");
+        pe.className = "state-badge state-cool";
+        pe.textContent = `System probe failed (${d.probe_error}) — processes, ports and firewall are unavailable.`;
+        defenseBadges.appendChild(pe);
+      }
 
       clearEl(procsBody);
+      if ((d.processes || []).length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 4;
+        td.className = "muted-note";
+        td.textContent = d.probe_error ? "No process data — the system probe failed. Press Scan PC to retry." : "No processes reported.";
+        tr.appendChild(td);
+        procsBody.appendChild(tr);
+      }
       for (const p of d.processes || []) {
         const tr = document.createElement("tr");
         for (const val of [p.name, String(p.pid), `${p.ram_mb} MB`, `${p.cpu_s}s`]) {
@@ -710,6 +840,15 @@
       }
 
       clearEl(portsBody);
+      if ((d.listeners || []).length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 4;
+        td.className = "muted-note";
+        td.textContent = d.probe_error ? "No listener data — the system probe failed. Press Scan PC to retry." : "No listening ports reported.";
+        tr.appendChild(td);
+        portsBody.appendChild(tr);
+      }
       for (const l of d.listeners || []) {
         const tr = document.createElement("tr");
         for (const val of [String(l.port), l.addr, l.process, String(l.pid)]) {
@@ -724,9 +863,60 @@
     }
   }
 
+  async function loadDefense() {
+    if (!defenseFindings) return;
+    try {
+      const resp = await fetch("/api/defense", { method: "GET", headers: apiHeaders(false) });
+      if (handleAuthStatus(resp.status) || !resp.ok) return;
+      const d = await resp.json();
+      if (!d.ok) return;
+      clearEl(defenseFindings);
+      if (d.healthy) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = `Shield clear — ${(d.checks || []).length} checks, no findings.`;
+        defenseFindings.appendChild(p);
+        return;
+      }
+      for (const f of d.findings || []) {
+        const row = document.createElement("div");
+        row.className = "defense-finding";
+        const badge = document.createElement("span");
+        badge.className = `state-badge ${f.severity === "high" ? "state-cool" : "state-off"}`;
+        badge.textContent = String(f.severity || "info").toUpperCase();
+        const text = document.createElement("span");
+        text.className = "defense-text";
+        text.textContent = `${f.key}: ${f.message}`;
+        row.appendChild(badge);
+        row.appendChild(text);
+        defenseFindings.appendChild(row);
+      }
+      for (const n of d.notes || []) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = `Note: ${n}`;
+        defenseFindings.appendChild(p);
+      }
+    } catch (_err) {
+      // Keep the observatory usable if the shield audit fails.
+    }
+  }
+
   // Event wiring
   for (const tab of viewTabs) {
     tab.addEventListener("click", () => switchView(tab.dataset.view));
+    tab.addEventListener("keydown", (e) => {
+      const i = viewTabs.indexOf(tab);
+      let next = -1;
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (i + 1) % viewTabs.length;
+      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (i - 1 + viewTabs.length) % viewTabs.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = viewTabs.length - 1;
+      if (next < 0) return;
+      e.preventDefault();
+      viewTabs[next].focus();
+      switchView(viewTabs[next].dataset.view);
+    });
   }
 
   for (const st of Array.from(document.querySelectorAll(".starter"))) {
@@ -773,13 +963,17 @@
   newChatBtn.addEventListener("click", resetChat);
   if (historyNewBtn) historyNewBtn.addEventListener("click", resetChat);
   if (historyToggleBtn && deckShell) {
+    historyToggleBtn.setAttribute("aria-expanded", String(!deckShell.classList.contains("history-collapsed")));
     historyToggleBtn.addEventListener("click", () => {
       deckShell.classList.toggle("history-collapsed");
+      historyToggleBtn.setAttribute("aria-expanded", String(!deckShell.classList.contains("history-collapsed")));
     });
   }
 
   armHands.addEventListener("change", () => {
     armLabel.textContent = armHands.checked ? "Armed" : "Locked";
+    if (armChip) armChip.classList.toggle("is-armed", armHands.checked);
+    if (screenStage) screenStage.classList.toggle("is-armed", armHands.checked);
     logAction(armHands.checked ? "Hands ARMED — actions will control this PC." : "Hands LOCKED — safe mode.");
   });
 
@@ -816,24 +1010,56 @@
     btn.addEventListener("click", () => runAction("desktop.key", { key: btn.dataset.key }));
   }
 
+  if (micSelect) {
+    micSelect.addEventListener("change", async () => {
+      try {
+        const resp = await fetch("/api/voice/device", {
+          method: "POST",
+          headers: apiHeaders(true),
+          body: JSON.stringify({ device: micSelect.value }),
+        });
+        if (handleAuthStatus(resp.status)) return;
+        const data = await resp.json();
+        if (data.ok) {
+          const label = data.preferred_input_device || "system default";
+          showBanner(`Input device: ${label}`, false);
+        } else {
+          showBanner(`Could not set input device: ${data.error || data.error_code || resp.status}`, true);
+          loadVoiceStatus();
+        }
+      } catch (_err) {
+        showBanner("Failed to change input device.", true);
+      }
+    });
+  }
+
+  if (listenBtn) listenBtn.addEventListener("click", listenOnce);
+
   windowsRefreshBtn.addEventListener("click", loadWindows);
   brainRefreshBtn.addEventListener("click", refreshStatus);
-  machineRefreshBtn.addEventListener("click", loadObservatory);
+  machineRefreshBtn.addEventListener("click", () => {
+    loadObservatory();
+    loadDefense();
+  });
+  if (defenseRefreshBtn) defenseRefreshBtn.addEventListener("click", loadDefense);
 
   stopServerBtn.addEventListener("click", async () => {
     if (stopped) return;
     if (!haltArmed) {
       haltArmed = true;
       stopServerBtn.textContent = "Confirm?";
+      stopServerBtn.classList.add("is-confirming");
       haltTimer = setTimeout(() => {
         haltArmed = false;
         stopServerBtn.textContent = "Halt";
+        stopServerBtn.classList.remove("is-confirming");
       }, 3000);
       return;
     }
     clearTimeout(haltTimer);
     stopped = true;
     stopServerBtn.disabled = true;
+    stopServerBtn.classList.remove("is-confirming");
     setStatus("Halting…", "err");
     try {
       await fetch("/api/shutdown", { method: "POST", headers: apiHeaders(true), body: "{}" });
@@ -841,7 +1067,13 @@
     setStatus("Stopped", "err");
   });
 
+  if (deckShell && historyToggleBtn && window.matchMedia("(max-width: 900px)").matches) {
+    deckShell.classList.add("history-collapsed");
+    historyToggleBtn.setAttribute("aria-expanded", "false");
+  }
+
   syncHero();
   refreshStatus();
   loadSessions();
+  loadVoiceStatus();
 })();

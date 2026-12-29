@@ -5,185 +5,216 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="elora-token" content="__ELORA_TOKEN__">
   <title>ELORA</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
   <div class="shell">
-    <header class="island-wrap">
-      <div class="island">
-        <div class="brand">
-          <span class="status-dot" id="core-dot" aria-hidden="true"></span>
-          <span class="brand-name">ELORA</span>
-          <span class="brand-badge">DECK</span>
-        </div>
-
-        <nav class="view-tabs" aria-label="Workspace view">
-          <button type="button" class="view-tab is-active" data-view="deck">Deck</button>
-          <button type="button" class="view-tab" data-view="hands">Eyes &amp; Hands</button>
-          <button type="button" class="view-tab" data-view="brain">Brain</button>
-          <button type="button" class="view-tab" data-view="machine">Machine</button>
-        </nav>
-
-        <div class="island-right">
-          <span id="status-pill" class="pill" role="status" aria-live="polite">Linking…</span>
-          <button type="button" id="stop-server-btn" class="btn-icon-danger" title="Stop ELORA server">Halt</button>
-        </div>
+    <header class="rail">
+      <div class="brand">
+        <span class="status-dot" id="core-dot" aria-hidden="true"></span>
+        <span class="brand-name">ELORA</span>
       </div>
+
+      <nav class="view-tabs" aria-label="Workspace view" role="tablist">
+        <button type="button" class="view-tab is-active" data-view="deck" role="tab" id="tab-deck" aria-selected="true" aria-controls="view-deck">
+          <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 7l5 5-5 5M12 17h7"/></svg>
+          <span class="tab-label">Deck</span>
+        </button>
+        <button type="button" class="view-tab" data-view="hands" role="tab" id="tab-hands" aria-selected="false" aria-controls="view-hands" tabindex="-1">
+          <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.6"/></svg>
+          <span class="tab-label">Eyes &amp; Hands</span>
+        </button>
+        <button type="button" class="view-tab" data-view="brain" role="tab" id="tab-brain" aria-selected="false" aria-controls="view-brain" tabindex="-1">
+          <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="6" cy="5.5" r="2.2"/><circle cx="18" cy="9" r="2.2"/><circle cx="10" cy="18.5" r="2.2"/><path d="M8.1 6.2l7.8 2M16.6 11l-5 5.8M8.2 17.2L6.8 7.7"/></svg>
+          <span class="tab-label">Brain</span>
+        </button>
+        <button type="button" class="view-tab" data-view="machine" role="tab" id="tab-machine" aria-selected="false" aria-controls="view-machine" tabindex="-1">
+          <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4" rx="0.5"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg>
+          <span class="tab-label">Machine</span>
+        </button>
+      </nav>
     </header>
 
-    <div id="global-banner" class="global-banner is-hidden" role="alert" aria-live="assertive"></div>
+    <div class="stage-col">
+      <div class="topbar">
+        <span class="topbar-view" id="topbar-view">Deck</span>
+        <div class="topbar-right">
+          <span id="status-pill" class="pill" role="status" aria-live="polite">Linking…</span>
+          <button type="button" id="stop-server-btn" class="btn-halt" title="Stop ELORA server">Halt</button>
+        </div>
+      </div>
 
-    <main class="workspace">
-      <!-- VIEW 1: DECK (HISTORY SIDEBAR + CHAT + MODEL PICKER + ROUTE TRACE) -->
-      <section id="view-deck" class="view is-active" aria-label="Command deck">
-        <div class="deck-shell">
-          <aside id="history-rail" class="bezel history-bezel" aria-label="Saved chats">
-            <div class="panel history-panel">
-              <div class="history-head">
-                <span class="field-label">History</span>
-                <button type="button" id="history-new-btn" class="btn-subtle">+ New</button>
+      <div id="global-banner" class="global-banner is-hidden" role="alert" aria-live="assertive"></div>
+
+      <main class="workspace">
+        <!-- VIEW 1: DECK (HISTORY + CHAT + MODEL PICKER + ROUTE TRACE) -->
+        <section id="view-deck" class="view is-active" role="tabpanel" aria-labelledby="tab-deck">
+          <div class="deck-shell">
+            <aside id="history-rail" class="history-rail" aria-label="Saved chats">
+              <div class="rail-head">
+                <h2 class="rail-heading">History</h2>
+                <button type="button" id="history-new-btn" class="btn-quiet">New chat</button>
               </div>
               <div id="history-list" class="history-list">
                 <p class="muted-note">No saved chats yet.</p>
               </div>
-            </div>
-          </aside>
+            </aside>
 
-          <div class="bezel deck-bezel">
-            <div class="panel deck-panel">
-              <div class="deck-toolbar">
-                <button type="button" id="history-toggle-btn" class="btn-subtle" title="Toggle chat history">History</button>
-                <div class="toolbar-group">
-                <label class="field-label" for="lane-select">Lane</label>
-                <select id="lane-select" class="select-input">
-                  <option value="fast">fast</option>
-                  <option value="coding">coding</option>
-                  <option value="reasoning">reasoning</option>
-                  <option value="vision">vision</option>
-                </select>
+            <div class="plate deck-panel">
+              <div class="deck-toolbar" role="group" aria-label="Chat settings">
+                <button type="button" id="history-toggle-btn" class="btn-quiet btn-history" title="Toggle chat history" aria-expanded="true" aria-controls="history-rail">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14"/></svg>
+                  <span>History</span>
+                </button>
+                <div class="toolbar-field">
+                  <label class="field-label" for="lane-select">Lane</label>
+                  <select id="lane-select" class="select-input">
+                    <option value="fast">fast</option>
+                    <option value="coding">coding</option>
+                    <option value="reasoning">reasoning</option>
+                    <option value="vision">vision</option>
+                  </select>
+                </div>
+                <div class="toolbar-field toolbar-model">
+                  <label class="field-label" for="target-select">Model</label>
+                  <select id="target-select" class="select-input">
+                    <option value="">Auto (failover)</option>
+                  </select>
+                </div>
+                <label class="switch-chip" for="no-memory">
+                  <input type="checkbox" id="no-memory">
+                  <span class="switch-dot" aria-hidden="true"></span>
+                  <span>Stealth</span>
+                </label>
+                <label class="switch-chip" for="voice-reply" title="Speak every ELORA reply out loud">
+                  <input type="checkbox" id="voice-reply">
+                  <span class="switch-dot" aria-hidden="true"></span>
+                  <span>Speak</span>
+                </label>
+                <div class="toolbar-field toolbar-mic">
+                  <label class="field-label" for="mic-select">Input mic</label>
+                  <select id="mic-select" class="select-input" title="Microphone used by Listen">
+                    <option value="">System default</option>
+                  </select>
+                </div>
+                <button type="button" id="new-chat-btn" class="btn-quiet">Reset</button>
               </div>
-              <div class="toolbar-group toolbar-model">
-                <label class="field-label" for="target-select">Model</label>
-                <select id="target-select" class="select-input">
-                  <option value="">Auto (failover)</option>
-                </select>
-              </div>
-              <label class="switch-chip" for="no-memory">
-                <input type="checkbox" id="no-memory">
-                <span class="switch-dot" aria-hidden="true"></span>
-                <span>Stealth</span>
-              </label>
-              <button type="button" id="new-chat-btn" class="btn-subtle">Reset</button>
-            </div>
 
-            <div class="deck-body">
-              <div id="hero" class="hero">
-                <p class="eyebrow">Orchestrator · Localhost · $0</p>
-                <h1 class="hero-title">What are we running, Master?</h1>
-                <p class="hero-copy">Pick any exact model above, check your live screen under <strong>Eyes &amp; Hands</strong>, or inspect every process and port under <strong>Machine</strong>.</p>
-                <div class="starter-row">
-                  <button type="button" class="starter" data-lane="fast" data-prompt="Hey ELORA, say hi in two sharp lines.">
-                    <span class="starter-title">Wake ELORA</span>
-                    <span class="starter-sub">Fast lane check</span>
-                  </button>
-                  <button type="button" class="starter" data-view-jump="hands">
-                    <span class="starter-title">Open Eyes &amp; Hands</span>
-                    <span class="starter-sub">Capture screen &amp; control apps</span>
-                  </button>
-                  <button type="button" class="starter" data-view-jump="machine">
-                    <span class="starter-title">Inspect this PC</span>
-                    <span class="starter-sub">RAM, ports &amp; Defender</span>
-                  </button>
+              <div class="deck-body">
+                <div id="hero" class="hero">
+                  <h1 class="hero-title">What are we running, Master?</h1>
+                  <p class="hero-copy">Pick any exact model above, peek at your live screen under <strong>Eyes &amp; Hands</strong>, or read every process and port under <strong>Machine</strong>. Hands stay locked until you arm them.</p>
+                  <div class="starter-row" role="group" aria-label="Suggested moves">
+                    <button type="button" class="starter" data-lane="fast" data-prompt="Hey ELORA, say hi in two sharp lines.">
+                      <span class="starter-text">
+                        <span class="starter-title">Wake ELORA</span>
+                        <span class="starter-sub">Say hi on the fast lane</span>
+                      </span>
+                      <svg class="icon starter-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                    </button>
+                    <button type="button" class="starter" data-view-jump="hands">
+                      <span class="starter-text">
+                        <span class="starter-title">Eyes &amp; Hands</span>
+                        <span class="starter-sub">See the screen, arm the hands</span>
+                      </span>
+                      <svg class="icon starter-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                    </button>
+                    <button type="button" class="starter" data-view-jump="machine">
+                      <span class="starter-text">
+                        <span class="starter-title">Inspect this PC</span>
+                        <span class="starter-sub">RAM, ports and Defender</span>
+                      </span>
+                      <svg class="icon starter-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div id="messages" class="messages" aria-live="polite"></div>
+
+                <div id="thinking" class="thinking is-hidden" aria-live="polite">
+                  <span class="thinking-pulse" aria-hidden="true"></span>
+                  <span id="thinking-label">Routing…</span>
                 </div>
               </div>
 
-              <div id="messages" class="messages" aria-live="polite"></div>
-
-              <div id="thinking" class="thinking is-hidden" aria-live="polite">
-                <span class="thinking-pulse" aria-hidden="true"></span>
-                <span id="thinking-label">Routing…</span>
+              <div id="route-trace" class="route-trace">
+                <span class="trace-label">Last route</span>
+                <span id="trace-text" class="trace-value">Standby — no request yet</span>
               </div>
-            </div>
 
-            <div id="route-trace" class="route-trace">
-              <span class="trace-label">Last route</span>
-              <span id="trace-text" class="trace-value">Standby — no request yet</span>
+              <form id="chat-form" class="composer" autocomplete="off">
+                <textarea id="prompt-input" rows="1" placeholder="Message ELORA…" aria-label="Message ELORA" title="Enter to send · Shift+Enter for a new line" required></textarea>
+                <button type="button" id="listen-btn" class="btn-mic" title="Listen to the selected microphone" aria-label="Listen to microphone">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>
+                </button>
+                <button type="submit" id="send-btn" class="btn-send">
+                  <span>Send</span>
+                  <span class="send-orb" aria-hidden="true">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 18L18 6M9 6h9v9"/></svg>
+                  </span>
+                </button>
+              </form>
             </div>
-
-            <form id="chat-form" class="composer" autocomplete="off">
-              <textarea id="prompt-input" rows="1" placeholder="Message ELORA… (Enter to send, Shift+Enter newline)" required></textarea>
-              <button type="submit" id="send-btn" class="btn-send">
-                <span>Send</span>
-                <span class="send-orb" aria-hidden="true">&#8599;</span>
-              </button>
-            </form>
           </div>
-        </div>
-        </div>
-      </section>
+        </section>
 
-      <!-- VIEW 2: EYES & HANDS (LIVE SCREEN, WINDOWS, LAUNCH, CLICK, TYPE) -->
-      <section id="view-hands" class="view" aria-label="Eyes and hands">
-        <div class="hands-layout">
-          <div class="bezel screen-bezel">
-            <div class="panel screen-panel">
+        <!-- VIEW 2: EYES & HANDS (LIVE SCREEN INSTRUMENT + CONTROL STACK) -->
+        <section id="view-hands" class="view" role="tabpanel" aria-labelledby="tab-hands">
+          <div class="hands-layout">
+            <section class="plate screen-panel" aria-label="Live screen">
               <div class="panel-head">
-                <div>
-                  <h2 class="panel-title">Eyes — Live Screen</h2>
+                <div class="panel-head-text">
+                  <h2 class="panel-title">Live screen</h2>
                   <p class="panel-sub" id="screen-meta">Click Capture to grab your monitor. When Armed, click the image to click that exact spot.</p>
                 </div>
                 <div class="head-actions">
-                  <button type="button" id="capture-btn" class="btn-primary-sm">Capture Screen</button>
+                  <button type="button" id="capture-btn" class="btn-primary">Capture screen</button>
                   <label class="switch-chip arm-chip" for="arm-hands">
                     <input type="checkbox" id="arm-hands">
                     <span class="switch-dot" aria-hidden="true"></span>
-                    <span id="arm-label">Locked</span>
+                    <span id="arm-label" class="arm-label">Locked</span>
                   </label>
                 </div>
               </div>
               <div class="screen-stage" id="screen-stage">
-                <p id="screen-empty" class="screen-empty">No screen capture yet. Press <strong>Capture Screen</strong> to see what's on your PC.</p>
+                <div id="screen-empty" class="screen-empty">
+                  <svg class="icon screen-empty-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.6"/></svg>
+                  <p>No screen capture yet. Press <strong>Capture screen</strong> to see what&rsquo;s on your PC.</p>
+                </div>
                 <img id="screen-img" class="screen-img is-hidden" alt="Live desktop capture">
               </div>
-              <div class="action-log" id="action-log">Ready — Hands start Locked until you toggle them on.</div>
-            </div>
-          </div>
+              <div class="action-log" id="action-log" role="status" aria-live="polite">Ready — Hands are Locked. Flip the switch to Armed when you want ELORA to act on this PC.</div>
+            </section>
 
-          <div class="hands-side">
-            <div class="bezel">
-              <div class="panel card-panel">
-                <div class="panel-head">
-                  <h2 class="panel-title">Launch App / Game</h2>
-                </div>
+            <div class="hands-side plate">
+              <section class="control-block" aria-labelledby="launch-title">
+                <h2 class="control-title" id="launch-title">Launch app or game</h2>
                 <div class="inline-row">
-                  <input id="app-input" type="text" class="text-input" placeholder="notepad, calc, steam, or D:\path\game.exe">
+                  <input id="app-input" type="text" class="text-input" placeholder="notepad, calc, steam or a path to an .exe" aria-label="App or game to launch">
                   <button type="button" id="launch-btn" class="btn-subtle">Open</button>
                 </div>
-                <div class="chip-row">
+                <div class="chip-row" role="group" aria-label="Quick launch">
                   <button type="button" class="chip-btn" data-app="notepad">Notepad</button>
                   <button type="button" class="chip-btn" data-app="calc">Calc</button>
                   <button type="button" class="chip-btn" data-app="explorer">Explorer</button>
                   <button type="button" class="chip-btn" data-app="steam">Steam</button>
                   <button type="button" class="chip-btn" data-app="taskmgr">Task Mgr</button>
                 </div>
-              </div>
-            </div>
+              </section>
 
-            <div class="bezel">
-              <div class="panel card-panel">
-                <div class="panel-head">
-                  <h2 class="panel-title">Type &amp; Keys</h2>
-                </div>
+              <section class="control-block" aria-labelledby="type-title">
+                <h2 class="control-title" id="type-title">Type &amp; keys</h2>
                 <div class="inline-row">
-                  <input id="type-input" type="text" class="text-input" placeholder="Text to type in active window">
+                  <input id="type-input" type="text" class="text-input" placeholder="Text for the active window" aria-label="Text to type in the active window">
                   <button type="button" id="type-btn" class="btn-subtle">Type</button>
                 </div>
-                <label class="tiny-check">
+                <label class="tiny-check" for="type-enter">
                   <input type="checkbox" id="type-enter">
                   <span>Press Enter after typing</span>
                 </label>
-                <div class="chip-row">
+                <div class="chip-row" role="group" aria-label="Send a key">
                   <button type="button" class="chip-btn" data-key="enter">Enter</button>
                   <button type="button" class="chip-btn" data-key="esc">Esc</button>
                   <button type="button" class="chip-btn" data-key="tab">Tab</button>
@@ -191,101 +222,108 @@
                   <button type="button" class="chip-btn" data-key="alt+tab">Alt+Tab</button>
                   <button type="button" class="chip-btn" data-key="ctrl+s">Ctrl+S</button>
                 </div>
-              </div>
-            </div>
+              </section>
 
-            <div class="bezel">
-              <div class="panel card-panel">
-                <div class="panel-head">
-                  <h2 class="panel-title">Open Windows</h2>
+              <section class="control-block" aria-labelledby="windows-title">
+                <div class="control-head">
+                  <h2 class="control-title" id="windows-title">Open windows</h2>
                   <button type="button" id="windows-refresh-btn" class="btn-subtle">Refresh</button>
                 </div>
                 <div id="windows-list" class="list-stack">
                   <p class="muted-note">Press Refresh to scan open windows.</p>
                 </div>
-              </div>
+              </section>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <!-- VIEW 3: BRAIN (LIVE ROUTE MATRIX & PIN ANY MODEL) -->
-      <section id="view-brain" class="view" aria-label="Brain and routing matrix">
-        <div class="bezel">
-          <div class="panel card-panel">
-            <div class="panel-head">
-              <div>
-                <h2 class="panel-title">Brain — Live Model Routes</h2>
-                <p class="panel-sub" id="brain-summary">Click any live model to pin it directly inside Deck.</p>
-              </div>
-              <button type="button" id="brain-refresh-btn" class="btn-subtle">Refresh</button>
-            </div>
-            <div id="brain-grid" class="brain-grid"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- VIEW 4: MACHINE (OBSERVATORY + DEFENSE SHIELD + ANATOMY) -->
-      <section id="view-machine" class="view" aria-label="Machine observatory">
-        <div class="machine-top">
-          <div class="bezel">
-            <div class="panel card-panel">
+        <!-- VIEW 3: BRAIN (LIVE ROUTE MATRIX & PIN ANY MODEL) -->
+        <section id="view-brain" class="view" role="tabpanel" aria-labelledby="tab-brain">
+          <div class="view-scroll">
+            <div class="plate brain-panel">
               <div class="panel-head">
-                <h2 class="panel-title">ELORA Anatomy</h2>
-                <button type="button" id="machine-refresh-btn" class="btn-subtle">Scan PC</button>
+                <div class="panel-head-text">
+                  <h2 class="panel-title">Live model routes</h2>
+                  <p class="panel-sub" id="brain-summary">Click any live model to pin it directly inside Deck.</p>
+                </div>
+                <button type="button" id="brain-refresh-btn" class="btn-subtle">Refresh</button>
               </div>
-              <div id="anatomy-list" class="anatomy-grid"></div>
+              <div id="brain-grid" class="brain-grid">
+                <p class="muted-note">Reading lanes…</p>
+              </div>
             </div>
           </div>
+        </section>
 
-          <div class="bezel">
-            <div class="panel card-panel">
-              <div class="panel-head">
-                <h2 class="panel-title">Defense &amp; Resources</h2>
-              </div>
-              <div id="resource-stats" class="stats-grid">
-                <p class="muted-note">Scanning…</p>
-              </div>
-              <div id="defense-badges" class="chip-row"></div>
-            </div>
-          </div>
-        </div>
+        <!-- VIEW 4: MACHINE (ANATOMY, VITALS, PROCESSES, PORTS) -->
+        <section id="view-machine" class="view" role="tabpanel" aria-labelledby="tab-machine">
+          <div class="view-scroll">
+            <div class="machine-grid">
+              <section class="plate anatomy-panel" aria-labelledby="anatomy-title">
+                <div class="panel-head">
+                  <div class="panel-head-text">
+                    <h2 class="panel-title" id="anatomy-title">ELORA anatomy</h2>
+                    <p class="panel-sub">The systems answering on this host, read straight from the observatory.</p>
+                  </div>
+                  <button type="button" id="machine-refresh-btn" class="btn-subtle">Scan PC</button>
+                </div>
+                <div id="anatomy-list" class="anatomy-grid">
+                  <p class="muted-note">Reading…</p>
+                </div>
+              </section>
 
-        <div class="machine-bottom">
-          <div class="bezel">
-            <div class="panel card-panel">
-              <div class="panel-head">
-                <h2 class="panel-title">Top RAM Processes</h2>
-              </div>
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead>
-                    <tr><th>Process</th><th>PID</th><th>RAM</th><th>CPU</th></tr>
-                  </thead>
-                  <tbody id="procs-body"></tbody>
-                </table>
-              </div>
-            </div>
-          </div>
+              <section class="plate vitals-panel" aria-labelledby="vitals-title">
+                <div class="panel-head">
+                  <div class="panel-head-text">
+                    <h2 class="panel-title" id="vitals-title">Resources &amp; defense</h2>
+                  </div>
+                  <button type="button" id="defense-refresh-btn" class="btn-subtle">Audit shield</button>
+                </div>
+                <div id="resource-stats" class="stats-grid">
+                  <p class="muted-note">Scanning…</p>
+                </div>
+                <div id="defense-badges" class="chip-row" aria-label="Defense posture"></div>
+                <div id="defense-findings" class="defense-findings" role="status" aria-live="polite">
+                  <p class="muted-note">Shield audit has not run yet.</p>
+                </div>
+              </section>
 
-          <div class="bezel">
-            <div class="panel card-panel">
-              <div class="panel-head">
-                <h2 class="panel-title">Listening Ports</h2>
-              </div>
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead>
-                    <tr><th>Port</th><th>Address</th><th>Process</th><th>PID</th></tr>
-                  </thead>
-                  <tbody id="ports-body"></tbody>
-                </table>
-              </div>
+              <section class="plate table-panel procs-panel" aria-labelledby="procs-title">
+                <div class="panel-head">
+                  <h2 class="panel-title" id="procs-title">Top RAM processes</h2>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr><th scope="col">Process</th><th scope="col">PID</th><th scope="col">RAM</th><th scope="col">CPU</th></tr>
+                    </thead>
+                    <tbody id="procs-body">
+                      <tr><td colspan="4" class="muted-note">Reading processes…</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section class="plate table-panel ports-panel" aria-labelledby="ports-title">
+                <div class="panel-head">
+                  <h2 class="panel-title" id="ports-title">Listening ports</h2>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr><th scope="col">Port</th><th scope="col">Address</th><th scope="col">Process</th><th scope="col">PID</th></tr>
+                    </thead>
+                    <tbody id="ports-body">
+                      <tr><td colspan="4" class="muted-note">Reading ports…</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
             </div>
           </div>
-        </div>
-      </section>
-    </main>
+        </section>
+      </main>
+    </div>
   </div>
 </body>
 </html>

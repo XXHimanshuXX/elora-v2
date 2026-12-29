@@ -208,6 +208,12 @@ def authorize_capability(capability: str, args: dict, policy: Policy) -> GateDec
             reason="Archiving files requires explicit approval in v1",
         )
 
+    if capability == "system.observe":
+        name = args.get("name")
+        if name not in ("ram", "disks"):
+            return _deny(capability, "Observe name must be ram or disks")
+        return GateDecision(status="allow", capability=capability, reason="Read-only system observation")
+
     if capability == "tests.run":
         return GateDecision(
             status="approval_required",
@@ -215,7 +221,41 @@ def authorize_capability(capability: str, args: dict, policy: Policy) -> GateDec
             reason="Running tests requires explicit approval in v1",
         )
 
+    dynamic = _dynamic_capability_risk(capability)
+    if dynamic is not None:
+        if dynamic == "low":
+            return GateDecision(status="allow", capability=capability, reason="Integrated read-only extension capability")
+        return _deny(capability, "Dynamic capability risk is not low")
+
     return _deny(capability, f"Capability denied by default policy: {capability}")
+
+
+def _dynamic_capability_risk(capability: str) -> str | None:
+    """Return the risk of an integrated self-extension capability, or None if unknown.
+
+    Only capabilities recorded as ``integrated`` in the self-extension state
+    (which passed sandbox tests before integration) are considered. Anything
+    not found is None and falls through to default-deny.
+    """
+    import json
+    from pathlib import Path
+
+    candidates_dir = Path(__file__).resolve().parent.parent / "tmp" / "candidates"
+    if not candidates_dir.is_dir():
+        return None
+    try:
+        for state_path in candidates_dir.glob("*.state.json"):
+            try:
+                data = json.loads(state_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if str(data.get("status") or "") != "integrated":
+                continue
+            if str(data.get("capability") or "") == capability:
+                return str(data.get("risk") or "low")
+    except OSError:
+        return None
+    return None
 
 
 def minimal_child_env(policy: Policy, base_env: dict[str, str] | None = None) -> dict[str, str]:

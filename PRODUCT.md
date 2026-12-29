@@ -1,0 +1,47 @@
+# Product
+
+<!-- impeccable:product-schema 1 -->
+
+## Platform
+
+web
+
+## Users
+
+Inferred from the brief and persona: a single technical owner ("Master") driving ELORA from their own Windows PC. They chat with models, check what the machine is doing, and let ELORA look at and act on the desktop only when explicitly armed.
+
+## Product Purpose
+
+ELORA v2 is a personal AI orchestrator: one conversational front door that routes each request to the best available free cloud model, remembers across sessions in plain files, and can optionally see the screen and drive desktop apps on request. Success means the owner can trust what ELORA shows them: real route, real screen, real machine state.
+
+## Positioning
+
+A zero-dependency Python 3.12 stdlib orchestrator. Verified free gateways sit behind one consistent persona; memory is plain files; the desktop capabilities are typed and default-deny, behind an explicit Armed toggle. The browser UI is a hardened loopback page, not a hosted service.
+
+## Operating Context
+
+Runs locally on Windows (`elora.py serve`, loopback `127.0.0.1:8765`). Four views in one page: Deck (chat, lanes, model pin, saved chats, route trace, reply speech toggle, input microphone picker, one-shot Listen button), Eyes & Hands (screen capture and click-to-act, app launch, typing and keys, open windows), Brain (live route matrix), Machine (read-only observatory: anatomy, resources, Defender/firewall posture, processes, listening ports, shield audit findings). The only spend is optional cloud API usage under the user's own configured keys.
+
+## Capabilities and Constraints
+
+- Chat lanes (fast, coding, reasoning, vision) with automatic failover, cooldowns, an optional pinned model and a Stealth (no-memory) mode.
+- Hands start Locked; actions are refused until Armed and are logged in the action log.
+- Observatory data comes from `/api/observatory`; a failed PowerShell probe leaves process/port tables empty and is reported as `probe_error`.
+- Strict CSP: external CSS/JS only, no inline scripts, styles, event handlers or data URIs. `app.js` must not use `innerHTML`.
+- The web page is plain HTML/CSS/JS served from `ui/`. No build step.
+- Deliberately not present yet: multi-user accounts, hosted deployment, mobile app, arbitrary shell, browser automation. Open decision: none recorded for a visual direction beyond the approved redesign.
+
+## Brand Commitments
+
+Name: ELORA. Voice (from `memory/persona.md`): playful, warm, lightly mischievous, calls the user "Master"; plain truth about what ran or failed. No logo asset exists; the wordmark is set in type.
+
+## Evidence on Hand
+
+Real data shapes: `/api/status` lanes/targets, `/api/sessions`, `/api/observatory`. Persona copy in `memory/persona.md`. Fonts are self-hosted in `ui/fonts/`. No testimonials, benchmarks or screenshots exist and none should be invented.
+
+## Product Principles
+
+1. Show the truth: real route, real status, real device readings; never fake a value.
+2. Local-first and lean: stdlib, plain files, static assets.
+3. Default-deny control: the interface makes Locked vs Armed unmistakable.
+4. Calm under load: dense information on demand, one clear focal instrument per view.

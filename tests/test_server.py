@@ -12,13 +12,16 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from elora import voice as voice_mod
 
 from elora.config import LaneTarget, Policy, ServerLimits
 from elora.router import RequestPolicy, Router
 
 EXPECTED_CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-    "img-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    "img-src 'self' blob:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -363,6 +366,15 @@ class TestHardenedServer(unittest.TestCase):
                 self.assertEqual(s2, 200)
                 self._assert_security_headers(rh2)
                 self.assertIn(expected_ctype, rh2.get("content-type", ""))
+            for font_path in ("/fonts/manrope.woff2", "/fonts/unbounded.woff2", "/fonts/geist-mono.woff2"):
+                s3, rh3, _ = _raw_request(fx.port, "GET", font_path, headers={"Host": fx.host})
+                self.assertEqual(s3, 200)
+                self._assert_security_headers(rh3)
+                self.assertIn("font/woff2", rh3.get("content-type", ""))
+            s4, rh4, _ = _raw_request(fx.port, "GET", "/favicon.svg", headers={"Host": fx.host})
+            self.assertEqual(s4, 200)
+            self._assert_security_headers(rh4)
+            self.assertIn("image/svg+xml", rh4.get("content-type", ""))
 
     def test_oversized_body_413_and_malformed_json_400(self):
         with _ServerFixture(max_body_bytes=128) as fx:
@@ -598,6 +610,203 @@ class TestHardenedServer(unittest.TestCase):
             self.assertEqual(json.loads(b5.decode("utf-8"))["sessions"], [])
             archived_files = list((fx.policy.archive_root / "chats").glob("hist_1-*.json"))
             self.assertEqual(len(archived_files), 1)
+
+
+class VoiceEndpointTests(unittest.TestCase):
+    def test_voice_routes_require_auth_and_correct_methods(self) -> None:
+        with _ServerFixture() as fx:
+            s, _, _ = _raw_request(fx.port, "GET", "/api/voice/status", headers={"Host": fx.host})
+            self.assertEqual(s, 403)
+            for route in ("/api/voice/speak", "/api/voice/listen", "/api/voice/device"):
+                s, _, _ = _raw_request(fx.port, "POST", route, headers={"Host": fx.host}, body=b"{}")
+                self.assertEqual(s, 403, route)
+                s2, rh, _ = _raw_request(fx.port, "GET", route, headers=fx.api_headers(include_origin=False))
+                self.assertEqual(s2, 405, route)
+                self.assertEqual(rh.get("allow"), "POST")
+            s3, rh3, _ = _raw_request(fx.port, "POST", "/api/voice/status", headers=fx.api_headers(), body=b"{}")
+            self.assertEqual(s3, 405)
+            self.assertEqual(rh3.get("allow"), "GET")
+
+    def test_voice_status_lists_devices_and_preferred(self) -> None:
+        with _ServerFixture() as fx:
+            fake_status = {
+                "platform": "win32",
+                "tts": True,
+                "voices": ["Zira"],
+                "stt": True,
+                "input_devices": ["Laptop Mic", "Headset Mic"],
+                "preferred_input_device": "Headset Mic",
+            }
+            with mock.patch.object(voice_mod, "status", return_value=fake_status):
+                s, _, body = _raw_request(fx.port, "GET", "/api/voice/status", headers=fx.api_headers(include_origin=False))
+            self.assertEqual(s, 200)
+            data = json.loads(body.decode("utf-8"))
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["input_devices"], ["Laptop Mic", "Headset Mic"])
+            self.assertEqual(data["preferred_input_device"], "Headset Mic")
+
+    def test_voice_device_change_persists_and_rejects_unknown(self) -> None:
+        with _ServerFixture() as fx:
+            headers = fx.api_headers(extra={"Content-Type": "application/json"})
+            calls: list[str] = []
+
+            def fake_set(device):
+                calls.append(device)
+                if device == "Headset Mic":
+                    return {"ok": True, "input_device": device, "available": ["Laptop Mic", "Headset Mic"]}
+                return {"ok": False, "error": f"input device not found: {device}", "available": ["Laptop Mic", "Headset Mic"]}
+
+            with mock.patch.object(voice_mod, "set_preferred_input_device", side_effect=fake_set):
+                s, _, body = _raw_request(
+                    fx.port,
+                    "POST",
+                    "/api/voice/device",
+                    headers=headers,
+                    body=json.dumps({"device": "Headset Mic"}).encode("utf-8"),
+                )
+                self.assertEqual(s, 200)
+                data = json.loads(body.decode("utf-8"))
+                self.assertTrue(data["ok"])
+                self.assertEqual(data["preferred_input_device"], "Headset Mic")
+
+                s2, _, body2 = _raw_request(
+                    fx.port,
+                    "POST",
+                    "/api/voice/device",
+                    headers=headers,
+                    body=json.dumps({"device": "nope"}).encode("utf-8"),
+                )
+                self.assertEqual(s2, 400)
+                d2 = json.loads(body2.decode("utf-8"))
+                self.assertEqual(d2["error_code"], "invalid_device")
+                self.assertIn("not found", d2["error"])
+
+                s3, _, _ = _raw_request(
+                    fx.port,
+                    "POST",
+                    "/api/voice/device",
+                    headers=headers,
+                    body=json.dumps({"device": 123}).encode("utf-8"),
+                )
+                self.assertEqual(s3, 400)
+            self.assertEqual(calls, ["Headset Mic", "nope"])
+
+    def test_voice_speak_validates_and_speaks(self) -> None:
+        with _ServerFixture() as fx:
+            headers = fx.api_headers(extra={"Content-Type": "application/json"})
+            seen: dict = {}
+
+            def fake_speak(text, *, voice_name=None, rate=0, wait=True):
+                seen.update(text=text, voice_name=voice_name, rate=rate, wait=wait)
+                return {"ok": True, "spoken": text, "voice": voice_name or "default"}
+
+            with mock.patch.object(voice_mod, "speak", side_effect=fake_speak):
+                s, _, body = _raw_request(
+                    fx.port,
+                    "POST",
+                    "/api/voice/speak",
+                    headers=headers,
+                    body=json.dumps({"text": " hello ", "voice": "Zira", "rate": 42}).encode("utf-8"),
+                )
+                self.assertEqual(s, 200)
+                data = json.loads(body.decode("utf-8"))
+                self.assertTrue(data["ok"])
+                self.assertEqual(data["spoken"], "hello")
+                self.assertEqual(seen, {"text": "hello", "voice_name": "Zira", "rate": 10, "wait": True})
+
+                s2, _, b2 = _raw_request(
+                    fx.port,
+                    "POST",
+                    "/api/voice/speak",
+                    headers=headers,
+                    body=json.dumps({"text": "   "}).encode("utf-8"),
+                )
+                self.assertEqual(s2, 400)
+                self.assertEqual(json.loads(b2.decode("utf-8"))["error_code"], "invalid_text")
+
+                s3, _, _ = _raw_request(
+                    fx.port,
+                    "POST",
+                    "/api/voice/speak",
+                    headers=headers,
+                    body=json.dumps({"text": "x" * 2001}).encode("utf-8"),
+                )
+                self.assertEqual(s3, 400)
+
+    def test_voice_listen_clamps_timeout_and_returns_heard(self) -> None:
+        with _ServerFixture() as fx:
+            headers = fx.api_headers(extra={"Content-Type": "application/json"})
+            seen: dict = {}
+
+            def fake_listen(*, timeout_s=6.0, device=None):
+                seen.update(timeout_s=timeout_s, device=device)
+                return {"ok": True, "heard": "open notepad", "device": "Headset Mic"}
+
+            with mock.patch.object(voice_mod, "listen", side_effect=fake_listen):
+                s, _, body = _raw_request(
+                    fx.port,
+                    "POST",
+                    "/api/voice/listen",
+                    headers=headers,
+                    body=json.dumps({"timeout": 99, "device": "Headset Mic"}).encode("utf-8"),
+                )
+                self.assertEqual(s, 200)
+                data = json.loads(body.decode("utf-8"))
+                self.assertTrue(data["ok"])
+                self.assertEqual(data["heard"], "open notepad")
+                self.assertEqual(data["device"], "Headset Mic")
+                self.assertEqual(seen, {"timeout_s": voice_mod.MAX_LISTEN_TIMEOUT_S, "device": "Headset Mic"})
+
+                s2, _, _ = _raw_request(fx.port, "POST", "/api/voice/listen", headers=headers, body=b"")
+                self.assertEqual(s2, 200)
+                self.assertIsNone(seen["device"])
+
+                s3, _, b3 = _raw_request(
+                    fx.port,
+                    "POST",
+                    "/api/voice/listen",
+                    headers=headers,
+                    body=json.dumps({"timeout": "long"}).encode("utf-8"),
+                )
+                self.assertEqual(s3, 400)
+                self.assertEqual(json.loads(b3.decode("utf-8"))["error_code"], "invalid_timeout")
+
+
+class DefenseEndpointTests(unittest.TestCase):
+    def test_defense_requires_auth_and_get(self) -> None:
+        with _ServerFixture() as fx:
+            s, _, _ = _raw_request(fx.port, "GET", "/api/defense", headers={"Host": fx.host})
+            self.assertEqual(s, 403)
+            s2, rh, _ = _raw_request(fx.port, "POST", "/api/defense", headers=fx.api_headers(), body=b"{}")
+            self.assertEqual(s2, 405)
+            self.assertEqual(rh.get("allow"), "GET")
+
+    def test_defense_endpoint_returns_report(self) -> None:
+        from elora import server as server_mod
+
+        fake_report = {
+            "ts": 123,
+            "healthy": False,
+            "checks": ["policy_gates"],
+            "findings": [{"key": "stale_heartbeat", "severity": "high", "message": "old"}],
+            "notes": [],
+        }
+
+        class FakeAudit:
+            def __init__(self, *a, **k):
+                pass
+
+            def audit(self, record=True):
+                return fake_report
+
+        with _ServerFixture() as fx:
+            with mock.patch.object(server_mod, "DefenseAudit", FakeAudit):
+                s, _, body = _raw_request(fx.port, "GET", "/api/defense", headers=fx.api_headers(include_origin=False))
+        self.assertEqual(s, 200)
+        data = json.loads(body.decode("utf-8"))
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["healthy"])
+        self.assertEqual(data["findings"][0]["key"], "stale_heartbeat")
 
 
 if __name__ == "__main__":
