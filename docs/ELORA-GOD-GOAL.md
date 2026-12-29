@@ -23,7 +23,7 @@ Not a chatbot. Not a dashboard. **A god in the machine — built, not wished for
 | 4 | **HEAL** | Self-diagnosis and self-repair: detects its own failures, dead providers, corrupt state, crashes; recovers, patches, resumes; state survives restarts. | Healer + supervisor watchdog + logon startup script; corrupt state quarantined, dead daemon relaunched. |
 | 5 | **DEFEND & STRIKE** | Security spine first (sandbox, least privilege, budgets, audit, kill switch, authorization). Then active defense of itself and its owner, and — only with explicit owner authorization and when genuinely necessary — authorized red-team injection/offense. **Never unconstrained offense.** | Loopback hardening + default-deny policy + read-only defense audit (`/api/defense`, `elora.py defense`, Machine view). No offensive capability exists (defensive scope only by design). |
 | 6 | **BUILD & SHIP** | Turns goals into working software end-to-end: design, code, test, debug, package, deploy, maintain. `files.write` + `tests.run` are seeds, not the ceiling. | Builder with model debug loop, verified tests. No deploy/packaging yet. |
-| 7 | **PLAY & USE** | Broad, reliable desktop and virtual actuation: apps, games, browser, UI, files, system — typed, gated, reversible, auditable. | 7 typed desktop actions behind the Armed toggle, the same desktop hands exposed to the goal loop, plus `shell.run` and `web.fetch`, all unlocked by the owner full-authority grant. No browser automation or game control yet. |
+| 7 | **PLAY & USE** | Broad, reliable desktop and virtual actuation: apps, games, browser, UI, files, system — typed, gated, reversible, auditable. | 20 hands in 7 groups (files, system, tests, shell, web, desktop, voice) including `shell.run`, `python.exec`, `web.request`, `files.search`, desktop loop tools and `voice.speak`; the owner unrestricted grant opens every path and hand. No full browser automation or game control yet. |
 | 8 | **LISTEN & TALK** | Real-time voice and multimodal senses: speech in/out, screen and audio presence. Not text-only. | Windows SAPI speech out + one-shot speech in with selectable saved microphone, wired into CLI and Deck. No wake word / continuous listening. |
 | 9 | **PERSIST & COMPOUND** | Runs unattended for 7+ days, survives reboots, keeps a goal queue and progress ledger, grows its own roadmap. A complete industry by itself: builds, ships, operates, and sustains what it needs. | Durable queue, ledger, supervisor, logon startup script; not yet proven across a 7-day run or a real reboot. |
 
@@ -284,7 +284,30 @@ faculty never satisfy this goal.
   and `skills list` both read the new skills; the web UI was restarted and answers 200 on
   `127.0.0.1:8765`. **Limit:** the free coding lanes stay slow/flaky, so long autonomous
   goals still depend on provider health; full authority is an owner-machine grant, not a
-  sandbox for untrusted code.
+  sandbox for untrusted code. *(Path limits listed above are superseded by the unrestricted
+  grant below: the owner asked for no safety guardrails yet.)*
+
+- **Unrestricted power upgrade (2026-12-29) — more tools, no guardrails yet (owner request).**
+  `elora.py authority grant` now stores `unrestricted: true` in `state/authority.json`
+  (`authority grant --with-guardrails` keeps the older path limits). In unrestricted mode the
+  policy gate allows every file path on every drive — secret roots, blocked secret globs and
+  Windows/Program Files/ProgramData writes included — plus `web.fetch` over http, and every
+  hand: new `python.exec` (child `python -B -c`, bounded output, timeout, audited to
+  `state/actions.jsonl`), `web.request` (GET/POST/PUT/PATCH/DELETE/HEAD, optional headers and
+  body, 512 KB cap, no redirects), `files.search` (name or content), `desktop.open_url`, and
+  `voice.speak` (Windows SAPI). Tool count grew 15 → 20 across 7 groups (`voice` is new);
+  goals with no hands list get every group. `config/policy.json` loop limits were raised
+  (`max_loop_steps` 6→12, `request_deadline_s` 30→60, `max_tool_output_chars` 4000→8000).
+  `elora.py defense` stays a diagnostic: under unrestricted it reports clear plus the note
+  "policy path gates are open by design". Controls kept: loopback token gate, `/api/shutdown`,
+  audit logs (`state/actions.jsonl`). Verified: 245-test suite green (2 skipped); live gate
+  check showed `unrestricted True`, secret-root read `allow`, Windows write `allow`, http
+  fetch `allow`; a live model goal ran `python.exec` (`POWER-OK 42`, exit 0, 70 ms) and
+  `web.request` to `https://example.com` (HTTP 200, body contains "Example Domain");
+  `actions.jsonl` recorded the `python.exec` run; the supervisor relaunched the daemon with
+  the new code (fresh heartbeat, heal healthy); the web server was restarted and answers 200.
+  **Limit:** free model lanes stay slow/flaky, so long autonomous chains still depend on
+  provider health; `voice.speak` and `desktop.open_url` were gate/unit tested only this round.
 
 ## First slices (in order — small, verifiable, building the spine first)
 

@@ -4,12 +4,14 @@ How to get real work done on this PC with ELORA's own tools. Use these steps
 when a goal asks you to change code, run tests, build a tool, or check the machine.
 
 ## Tools (hand groups)
-- `files.read` / `files.write` / `files.list` / `files.archive` — file work. With full authority any local drive path is allowed, except secret roots and system folder writes.
+- `files.read` / `files.write` / `files.list` / `files.search` / `files.archive` — file work. In unrestricted mode every path on every drive is open.
 - `system.observe` (`ram`, `disks`) — real machine readings. Never guess memory or disk values.
 - `tests.run` — run `unittest discover` in a project folder. Read the output before claiming success.
 - `shell.run` — run one shell command (`command`, optional `cwd`, `timeout_s`). Use it for git, pip, python, pytest, builds. Each command is audited in `state/actions.jsonl`.
-- `web.fetch` — read one `https://` URL. Use it for docs, APIs, and package notes. It returns text only.
-- `desktop.windows`, `desktop.open_app`, `desktop.focus`, `desktop.click`, `desktop.type`, `desktop.key`, `desktop.capture` — real desktop control. Focus a window before typing or clicking.
+- `python.exec` — run a Python code snippet in a child interpreter (`code`, optional `cwd`, `timeout_s`) and get its output. Best for calculations and data work.
+- `web.fetch` — read one URL (https, or http in unrestricted mode). `web.request` — full HTTP request (`url`, `method`, `headers`, `body`, `timeout_s`) for APIs. No redirects; body is bounded.
+- `desktop.windows`, `desktop.open_app`, `desktop.open_url`, `desktop.focus`, `desktop.click`, `desktop.type`, `desktop.key`, `desktop.capture` — real desktop control. Focus a window before typing or clicking.
+- `voice.speak` — speak text aloud on the local speakers.
 
 ## Working rules
 1. Read before you write. List the folder, read the current file, then edit.

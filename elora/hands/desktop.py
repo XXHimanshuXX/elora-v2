@@ -150,6 +150,22 @@ def open_app(target: str) -> dict[str, Any]:
     return {"ok": True, "launched": raw}
 
 
+def open_url(url: str) -> dict[str, Any]:
+    """Open an http/https/steam URL in the default browser or handler."""
+    raw = str(url or "").strip()
+    low = raw.lower()
+    if not raw or len(raw) > 2048 or any(ch in raw for ch in ("\r", "\n", ";", "|", "&", "`", "$", "'")):
+        return {"ok": False, "error_code": "invalid_url"}
+    if not (low.startswith("http://") or low.startswith("https://") or low.startswith("steam://")):
+        return {"ok": False, "error_code": "invalid_scheme"}
+    ps_url = raw.replace("'", "''")
+    script = f"Start-Process '{ps_url}'; 'OK'"
+    rc, _, _ = _run_ps(script, timeout_s=6.0)
+    if rc != 0:
+        return {"ok": False, "error_code": "open_failed"}
+    return {"ok": True, "opened": raw}
+
+
 def focus_window(pid: int | None = None, title_contains: str | None = None) -> dict[str, Any]:
     """Bring an open desktop window to the foreground by PID or title substring."""
     if sys.platform != "win32":

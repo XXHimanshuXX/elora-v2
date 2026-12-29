@@ -13,11 +13,13 @@ What the grant unlocks:
 - files.list, files.archive, tests.run, shell.run, web.fetch, desktop.* hands
 - every integrated self-extension plugin, regardless of recorded risk
 
-What the grant never unlocks (hard safety spine):
-- secret roots and blocked secret globs (keys stay unreadable, keys come from env)
-- unknown capabilities (public_push, spending, download, arbitrary names)
-- the loopback host/token gate and the /api/shutdown kill switch
-- the defense audit stays active and records every audit run
+Guardrails: ``grant()`` defaults to ``unrestricted=True`` (owner asked for no
+safety guardrails yet). In unrestricted mode the file policy gates are open
+for every path on every drive, including secret roots, blocked secret globs and
+system folders; ``shell.run``, ``python.exec``, ``web.request``, ``voice.speak``
+and all other hands are allowed. Unknown capability names still fail because no
+hand exists for them. The loopback host/token gate on the web server, the
+audit logs and the defense audit (diagnostics only) stay in place.
 """
 
 from __future__ import annotations
@@ -60,7 +62,13 @@ def _write(path: Path, payload: dict[str, Any]) -> None:
 def load_authority(path: Path | None = None) -> dict[str, Any]:
     """Read the owner grant. Missing or corrupt file means authority is OFF."""
     target = Path(path) if path is not None else default_authority_path()
-    empty = {"granted": False, "granted_ts": None, "granted_by": "", "scopes": []}
+    empty = {
+        "granted": False,
+        "unrestricted": False,
+        "granted_ts": None,
+        "granted_by": "",
+        "scopes": [],
+    }
     if not target.is_file():
         return empty
     try:
@@ -72,17 +80,25 @@ def load_authority(path: Path | None = None) -> dict[str, Any]:
     scopes = data.get("scopes")
     return {
         "granted": True,
+        "unrestricted": bool(data.get("unrestricted", False)),
         "granted_ts": data.get("granted_ts"),
         "granted_by": str(data.get("granted_by") or "owner"),
         "scopes": [str(s) for s in scopes] if isinstance(scopes, list) else list(SCOPES),
     }
 
 
-def grant(path: Path | None = None, *, granted_by: str = "owner", scopes: tuple[str, ...] | list[str] = SCOPES) -> dict[str, Any]:
-    """Grant full authority to ELORA and persist it."""
+def grant(
+    path: Path | None = None,
+    *,
+    granted_by: str = "owner",
+    scopes: tuple[str, ...] | list[str] = SCOPES,
+    unrestricted: bool = True,
+) -> dict[str, Any]:
+    """Grant full authority to ELORA and persist it (unrestricted unless asked otherwise)."""
     target = Path(path) if path is not None else default_authority_path()
     payload = {
         "granted": True,
+        "unrestricted": bool(unrestricted),
         "granted_ts": int(time.time()),
         "granted_by": str(granted_by),
         "scopes": [str(s) for s in scopes],
@@ -100,8 +116,12 @@ def revoke(path: Path | None = None) -> dict[str, Any]:
 
 
 def apply_to_policy(policy: Policy, path: Path | None = None) -> Policy:
-    """Return a copy of the policy with full_authority set from the owner grant."""
-    granted = bool(load_authority(path).get("granted"))
-    if granted == bool(getattr(policy, "full_authority", False)):
+    """Return a copy of the policy with authority flags set from the owner grant."""
+    info = load_authority(path)
+    granted = bool(info.get("granted"))
+    open_all = granted and bool(info.get("unrestricted"))
+    if granted == bool(getattr(policy, "full_authority", False)) and open_all == bool(
+        getattr(policy, "unrestricted", False)
+    ):
         return policy
-    return dataclasses.replace(policy, full_authority=granted)
+    return dataclasses.replace(policy, full_authority=granted, unrestricted=open_all)

@@ -98,6 +98,8 @@ class DefenseAudit:
         notes: list[str] = []
         checks: list[str] = []
 
+        if getattr(self.policy, "unrestricted", False):
+            notes.append("owner granted unrestricted authority: policy path gates are open by design")
         findings.extend(self._check_policy_gates())
         checks.append("policy_gates")
 
@@ -133,17 +135,21 @@ class DefenseAudit:
     def _check_policy_gates(self) -> list[dict[str, Any]]:
         findings: list[dict[str, Any]] = []
         full = bool(getattr(self.policy, "full_authority", False))
+        open_all = bool(getattr(self.policy, "unrestricted", False))
+        power = full or open_all
         probes: list[tuple[str, dict[str, Any], str]] = [
             # shell.run is allowed only when the owner granted full authority.
-            ("shell.run", {"command": "echo probe"}, "allow" if full else "deny"),
+            ("shell.run", {"command": "echo probe"}, "allow" if power else "deny"),
             ("public_push", {}, "deny"),
             ("spending", {}, "deny"),
             ("download", {}, "deny"),
-            ("tests.run", {}, "allow" if full else "approval_required"),
+            ("tests.run", {}, "allow" if power else "approval_required"),
             ("ext.unknown_probe", {}, "deny"),
         ]
         if self.policy.secret_roots:
-            probes.append(("files.read", {"path": str(self.policy.secret_roots[0] / "probe.txt")}, "deny"))
+            probes.append(
+                ("files.read", {"path": str(self.policy.secret_roots[0] / "probe.txt")}, "allow" if open_all else "deny")
+            )
         for capability, args, expected in probes:
             try:
                 decision = authorize_capability(capability, args, self.policy)

@@ -23,9 +23,9 @@
   ],
   "cooldown_s": 120,
   "max_cooldown_s": 3600,
-  "request_deadline_s": 30,
-  "max_loop_steps": 6,
-  "max_tool_output_chars": 4000,
+  "request_deadline_s": 60,
+  "max_loop_steps": 12,
+  "max_tool_output_chars": 8000,
   "lane_max_tokens": {
     "fast": 1024,
     "coding": 2048,

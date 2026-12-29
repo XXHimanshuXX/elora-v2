@@ -22,6 +22,10 @@ def open_app(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
     return desktop.open_app(str(args.get("target") or ""))
 
 
+def open_url(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
+    return desktop.open_url(str(args.get("url") or ""))
+
+
 def focus_window(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
     pid = args.get("pid")
     title = args.get("title")

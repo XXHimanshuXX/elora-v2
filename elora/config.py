@@ -99,6 +99,7 @@ class Policy:
     server_limits: ServerLimits
     temp_dir: Path = Path(r"D:\Developer\Caches\temp")
     full_authority: bool = False
+    unrestricted: bool = False
 
 
 def validate_provider_url(url: str) -> str:

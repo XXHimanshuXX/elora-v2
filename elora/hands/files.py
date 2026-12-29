@@ -53,6 +53,64 @@ def list_dir(args: dict, policy: Policy) -> dict:
     return {"ok": True, "path": str(p), "count": len(children), "entries": entries, "output": ", ".join(e["name"] for e in entries)}
 
 
+def search_files(args: dict, policy: Policy) -> dict:
+    """Find files by name substring or text content under a directory (bounded)."""
+    raw = _require_str(args, "path")
+    pattern = args.get("pattern")
+    if not isinstance(pattern, str) or not pattern.strip():
+        return {"ok": False, "error": "missing_pattern"}
+    needle = pattern.lower()
+    mode = str(args.get("mode") or "name").lower()
+    if mode not in ("name", "content"):
+        return {"ok": False, "error": "invalid_mode"}
+    max_results = args.get("max_results", 20)
+    if isinstance(max_results, bool) or not isinstance(max_results, int):
+        max_results = 20
+    max_results = max(1, min(100, max_results))
+    root = Path(raw).resolve()
+    if not root.is_dir():
+        return {"ok": False, "error": "not_a_directory"}
+    skip_dirs = {".git", "__pycache__", "node_modules", ".venv", "venv"}
+    matches: list[dict] = []
+    scanned = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+        for fname in sorted(filenames):
+            scanned += 1
+            fpath = Path(dirpath) / fname
+            if mode == "name":
+                if needle in fname.lower():
+                    matches.append({"path": str(fpath)})
+            else:
+                try:
+                    if fpath.stat().st_size > MAX_READ_BYTES:
+                        continue
+                    blob = fpath.read_bytes()
+                except OSError:
+                    continue
+                if b"\x00" in blob:
+                    continue
+                for lineno, line in enumerate(blob.decode("utf-8", errors="replace").splitlines(), 1):
+                    if needle in line.lower():
+                        matches.append({"path": str(fpath), "line": lineno, "text": line.strip()[:200]})
+                        break
+            if len(matches) >= max_results or scanned >= 5000:
+                break
+        if len(matches) >= max_results or scanned >= 5000:
+            break
+    lines = [f"{m['path']}:{m.get('line', '')}: {m.get('text', '')}".rstrip(": ") for m in matches]
+    return {
+        "ok": True,
+        "path": str(root),
+        "pattern": pattern,
+        "mode": mode,
+        "scanned": scanned,
+        "count": len(matches),
+        "matches": matches,
+        "output": "\n".join(lines),
+    }
+
+
 def write_file(args: dict, policy: Policy) -> dict:
     """Atomic mkstemp-and-replace inside writable_roots.
 

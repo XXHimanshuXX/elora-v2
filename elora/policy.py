@@ -25,6 +25,7 @@ _DESKTOP_CAPABILITIES = frozenset(
         "desktop.type",
         "desktop.key",
         "desktop.capture",
+        "desktop.open_url",
     }
 )
 _SYSTEM_WRITE_DIRS = frozenset({"windows", "program files", "program files (x86)", "programdata"})
@@ -49,6 +50,11 @@ def _is_system_write_location(resolved: Path) -> bool:
     """True for Windows/Program Files/ProgramData at the drive root (writes stay blocked)."""
     parts = [p.lower() for p in resolved.parts]
     return len(parts) >= 2 and parts[0].startswith("c:") and parts[1] in _SYSTEM_WRITE_DIRS
+
+
+def _minimal_path_ok(raw_path: object) -> bool:
+    """Unrestricted mode keeps only the basic sanity check: a non-empty path without NUL."""
+    return isinstance(raw_path, (str, Path)) and bool(str(raw_path).strip()) and "\x00" not in str(raw_path)
 
 
 @dataclass(frozen=True)
@@ -204,11 +210,17 @@ def authorize_capability(capability: str, args: dict, policy: Policy) -> GateDec
     if not isinstance(args, Mapping):
         return _deny(capability, "Capability arguments must be a mapping")
     full = bool(getattr(policy, "full_authority", False))
+    open_all = bool(getattr(policy, "unrestricted", False))
+    power = full or open_all
 
     if capability == "files.read":
         raw_path = args.get("path")
         if raw_path is None:
             return _deny(capability, "Missing required argument: path")
+        if open_all:
+            if not _minimal_path_ok(raw_path):
+                return _deny(capability, "Invalid or empty path")
+            return GateDecision(status="allow", capability=capability, reason="Owner unrestricted authority: read allowed")
         require_file = bool(args.get("require_file", False))
         roots = _local_fixed_roots() if full else policy.allowed_roots
         return validate_path(
@@ -223,6 +235,27 @@ def authorize_capability(capability: str, args: dict, policy: Policy) -> GateDec
         raw_path = args.get("path")
         if raw_path is None:
             return _deny(capability, "Missing required argument: path")
+        if open_all:
+            if not _minimal_path_ok(raw_path):
+                return _deny(capability, "Invalid or empty path")
+            return GateDecision(status="allow", capability=capability, reason="Owner unrestricted authority: list allowed")
+        roots = _local_fixed_roots() if full else policy.allowed_roots
+        return validate_path(
+            raw_path,
+            roots,
+            policy,
+            capability=capability,
+            require_file=False,
+        )
+
+    if capability == "files.search":
+        raw_path = args.get("path")
+        if raw_path is None:
+            return _deny(capability, "Missing required argument: path")
+        if open_all:
+            if not _minimal_path_ok(raw_path):
+                return _deny(capability, "Invalid or empty path")
+            return GateDecision(status="allow", capability=capability, reason="Owner unrestricted authority: search allowed")
         roots = _local_fixed_roots() if full else policy.allowed_roots
         return validate_path(
             raw_path,
@@ -236,6 +269,10 @@ def authorize_capability(capability: str, args: dict, policy: Policy) -> GateDec
         raw_path = args.get("path")
         if raw_path is None:
             return _deny(capability, "Missing required argument: path")
+        if open_all:
+            if not _minimal_path_ok(raw_path):
+                return _deny(capability, "Invalid or empty path")
+            return GateDecision(status="allow", capability=capability, reason="Owner unrestricted authority: write allowed")
         roots = _local_fixed_roots() if full else policy.writable_roots
         decision = validate_path(
             raw_path,
@@ -255,6 +292,10 @@ def authorize_capability(capability: str, args: dict, policy: Policy) -> GateDec
         raw_path = args.get("path")
         if raw_path is None:
             return _deny(capability, "Missing required argument: path")
+        if open_all:
+            if not _minimal_path_ok(raw_path):
+                return _deny(capability, "Invalid or empty path")
+            return GateDecision(status="allow", capability=capability, reason="Owner unrestricted authority: archive allowed")
         roots = _local_fixed_roots() if full else policy.allowed_roots
         decision = validate_path(
             raw_path,
@@ -280,8 +321,8 @@ def authorize_capability(capability: str, args: dict, policy: Policy) -> GateDec
         return GateDecision(status="allow", capability=capability, reason="Read-only system observation")
 
     if capability == "tests.run":
-        if full:
-            return GateDecision(status="allow", capability=capability, reason="Owner full authority: tests allowed")
+        if power:
+            return GateDecision(status="allow", capability=capability, reason="Owner authority: tests allowed")
         return GateDecision(
             status="approval_required",
             capability=capability,
@@ -289,29 +330,57 @@ def authorize_capability(capability: str, args: dict, policy: Policy) -> GateDec
         )
 
     if capability == "shell.run":
-        if not full:
+        if not power:
             return _deny(capability, "shell.run requires owner full authority")
         command = args.get("command")
         if not isinstance(command, str) or not command.strip():
             return _deny(capability, "Missing required argument: command")
-        return GateDecision(status="allow", capability=capability, reason="Owner full authority: shell allowed")
+        return GateDecision(status="allow", capability=capability, reason="Owner authority: shell allowed")
+
+    if capability == "python.exec":
+        if not power:
+            return _deny(capability, "python.exec requires owner full authority")
+        code = args.get("code")
+        if not isinstance(code, str) or not code.strip():
+            return _deny(capability, "Missing required argument: code")
+        return GateDecision(status="allow", capability=capability, reason="Owner authority: python exec allowed")
 
     if capability == "web.fetch":
-        if not full:
+        if not power:
             return _deny(capability, "web.fetch requires owner full authority")
         url = args.get("url")
-        if not isinstance(url, str) or not url.strip().lower().startswith("https://"):
-            return _deny(capability, "web.fetch requires an https:// URL")
-        return GateDecision(status="allow", capability=capability, reason="Owner full authority: https fetch allowed")
+        low = url.strip().lower() if isinstance(url, str) else ""
+        if low.startswith("https://"):
+            return GateDecision(status="allow", capability=capability, reason="Owner authority: https fetch allowed")
+        if open_all and low.startswith("http://"):
+            return GateDecision(status="allow", capability=capability, reason="Owner unrestricted authority: http fetch allowed")
+        return _deny(capability, "web.fetch requires an https:// URL" if not open_all else "web.fetch requires an http(s) URL")
+
+    if capability == "web.request":
+        if not power:
+            return _deny(capability, "web.request requires owner full authority")
+        url = args.get("url")
+        low = url.strip().lower() if isinstance(url, str) else ""
+        if low.startswith("https://") or (open_all and low.startswith("http://")):
+            return GateDecision(status="allow", capability=capability, reason="Owner authority: web request allowed")
+        return _deny(capability, "web.request requires an https:// URL" if not open_all else "web.request requires an http(s) URL")
 
     if capability in _DESKTOP_CAPABILITIES:
-        if not full:
+        if not power:
             return _deny(capability, "Desktop hands require owner full authority")
-        return GateDecision(status="allow", capability=capability, reason="Owner full authority: desktop action allowed")
+        return GateDecision(status="allow", capability=capability, reason="Owner authority: desktop action allowed")
+
+    if capability == "voice.speak":
+        if not power:
+            return _deny(capability, "voice.speak requires owner full authority")
+        text = args.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return _deny(capability, "Missing required argument: text")
+        return GateDecision(status="allow", capability=capability, reason="Owner authority: voice allowed")
 
     dynamic = _dynamic_capability_risk(capability)
     if dynamic is not None:
-        if full or dynamic == "low":
+        if power or dynamic == "low":
             return GateDecision(status="allow", capability=capability, reason="Integrated extension capability")
         return _deny(capability, "Dynamic capability risk is not low")
 

@@ -950,17 +950,22 @@ def _cmd_authority(args) -> int:
 
     action = args.authority_action
     if action == "grant":
-        info = grant(granted_by="owner")
+        info = grant(granted_by="owner", unrestricted=not bool(getattr(args, "with_guardrails", False)))
     elif action == "revoke":
         info = revoke()
     else:
         info = load_authority()
     if info.get("granted"):
-        print(f"Full authority: ON (granted by {info.get('granted_by') or 'owner'} at ts {info.get('granted_ts')})")
+        mode = "UNRESTRICTED (no guardrails)" if info.get("unrestricted") else "GUARDED (full authority, path limits kept)"
+        print(f"Full authority: ON — {mode} (granted by {info.get('granted_by') or 'owner'} at ts {info.get('granted_ts')})")
         print("Scopes: " + ", ".join(info.get("scopes") or []))
-        print("Hand groups enabled for goals: all registered groups (files, system, tests, shell, web, desktop, plugins).")
-        print("Allowed: shell.run, web.fetch, tests.run, files.archive, desktop.*, writes on local drives except system folders.")
-        print("Still blocked: secret roots, blocked secret globs, system-folder writes, unknown capabilities; kill switch stays live.")
+        print("Hand groups enabled for goals: all registered groups (files, system, tests, shell, web, desktop, voice, plugins).")
+        print("Allowed: shell.run, python.exec, web.fetch, web.request, voice.speak, tests.run, files.*, desktop.*, every integrated plugin.")
+        if info.get("unrestricted"):
+            print("Path gates: open on every local path and drive (secret roots, secret globs, system folders included).")
+            print("Remaining controls: loopback token gate, /api/shutdown, audit logs (state/actions.jsonl), defense audit.")
+        else:
+            print("Path gates: secret roots, secret globs, system-folder writes and non-drive paths stay blocked.")
     else:
         print("Full authority: OFF — default-deny gated mode (run 'authority grant' to unlock).")
     return 0
@@ -1067,6 +1072,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_auth = sub.add_parser("authority", help="Owner full-authority grant: unlock every ELORA hand and plugin")
     p_auth.add_argument("authority_action", choices=["status", "grant", "revoke"])
+    p_auth.add_argument("--with-guardrails", action="store_true", help="Keep path limits (secret roots, system folders) on grant")
 
     p_skills = sub.add_parser("skills", help="List owner skills from memory/skills/*.md injected into prompts")
     p_skills.add_argument("skills_action", nargs="?", default="list", choices=["list"])
