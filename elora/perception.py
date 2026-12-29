@@ -63,7 +63,7 @@ class Perception:
         self.failure_streak_threshold = failure_streak_threshold
         self.goal_cooldown_s = goal_cooldown_s
         self.max_goals_per_cycle = max_goals_per_cycle
-        self.episodes_path = self.state_dir / "episodes.jsonl"
+        self.episodes_path = self.state_dir / "perception.jsonl"
         self.reflections_path = self.state_dir / "reflections.md"
         self._lock = threading.Lock()
         self._last_generated: dict[str, int] = {}
@@ -102,18 +102,29 @@ class Perception:
             tmp = self.episodes_path.with_name(f".{self.episodes_path.name}.{os.getpid()}.tmp")
             tmp.write_text("\n".join(existing) + "\n", encoding="utf-8")
             os.replace(tmp, self.episodes_path)
-        # scratchpad reflection (human-readable, survives restarts)
-        try:
-            self.state_dir.mkdir(parents=True, exist_ok=True)
-            with self.reflections_path.open("a", encoding="utf-8") as fh:
-                fh.write(f"\n## {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(episode['ts']))}\n")
-                fh.write(f"- queue: {episode.get('queue')}\n")
-                for f in episode.get("findings") or []:
-                    fh.write(f"- noticed: {f.get('message')}\n")
-                for key in episode.get("generated_keys") or {}:
-                    fh.write(f"- decided: queued goal for {key}\n")
-        except OSError:
-            pass
+        # scratchpad reflection (bounded; only record cycles with findings or decisions)
+        findings = episode.get("findings") or []
+        gen_keys = episode.get("generated_keys") or {}
+        if findings or gen_keys:
+            try:
+                self.state_dir.mkdir(parents=True, exist_ok=True)
+                block = [f"\n## {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(episode['ts']))}"]
+                block.append(f"- queue: {episode.get('queue')}")
+                for f in findings:
+                    block.append(f"- noticed: {f.get('message')}")
+                for key in gen_keys:
+                    block.append(f"- decided: queued goal for {key}")
+                existing_md = ""
+                if self.reflections_path.is_file():
+                    existing_md = self.reflections_path.read_text(encoding="utf-8", errors="replace")
+                combined = (existing_md + "\n".join(block) + "\n").splitlines()
+                if len(combined) > 200:
+                    combined = combined[-200:]
+                tmp_md = self.reflections_path.with_name(f".{self.reflections_path.name}.{os.getpid()}.tmp")
+                tmp_md.write_text("\n".join(combined) + "\n", encoding="utf-8")
+                os.replace(tmp_md, self.reflections_path)
+            except OSError:
+                pass
 
     # ----- observation -----
 

@@ -22,7 +22,7 @@ Not a chatbot. Not a dashboard. **A god in the machine — built, not wished for
 | 3 | **GROW** | Self-extension: invents and generates new tools/capabilities/modules, integrates and verifies them, rolls back regressions. Capability breadth compounds without hand-coding every tool. | Model-generated capability proposal → sandbox test → integrate → rollback, auto-registered into the registry. Sandbox proves import/run, not full behaviour; free-model quality is the weak link. |
 | 4 | **HEAL** | Self-diagnosis and self-repair: detects its own failures, dead providers, corrupt state, crashes; recovers, patches, resumes; state survives restarts. | Healer + supervisor watchdog + logon startup script; corrupt state quarantined, dead daemon relaunched. |
 | 5 | **DEFEND & STRIKE** | Security spine first (sandbox, least privilege, budgets, audit, kill switch, authorization). Then active defense of itself and its owner, and — only with explicit owner authorization and when genuinely necessary — authorized red-team injection/offense. **Never unconstrained offense.** | Loopback hardening + default-deny policy + read-only defense audit (`/api/defense`, `elora.py defense`, Machine view). No offensive capability exists (defensive scope only by design). |
-| 6 | **BUILD & SHIP** | Turns goals into working software end-to-end: design, code, test, debug, package, deploy, maintain. `files.write` + `tests.run` are seeds, not the ceiling. | Builder with model debug loop, verified tests. No deploy/packaging yet. |
+| 6 | **BUILD & SHIP** | Turns goals into working software end-to-end: design, code, test, debug, package, deploy, maintain. `files.write` + `tests.run` are seeds, not the ceiling. | Builder with model debug loop, verified tests, deterministic zip packaging with SHA-256 manifest, staged deploy with backup, post-deploy smoke tests, and rollback (`elora.py build --pack --deploy/--rollback`). |
 | 7 | **PLAY & USE** | Broad, reliable desktop and virtual actuation: apps, games, browser, UI, files, system — typed, gated, reversible, auditable. | 20 hands in 7 groups (files, system, tests, shell, web, desktop, voice) including `shell.run`, `python.exec`, `web.request`, `files.search`, desktop loop tools and `voice.speak`; the owner unrestricted grant opens every path and hand. No full browser automation or game control yet. |
 | 8 | **LISTEN & TALK** | Real-time voice and multimodal senses: speech in/out, screen and audio presence. Not text-only. | Windows SAPI speech out + one-shot speech in with selectable saved microphone, wired into CLI and Deck. Continuous wake-word listening (`elora/wake.py`) hears "elora" and queues the spoken command as a goal; it runs inside the always-on daemon (`--wake`). No screen/audio presence yet. Live STT accuracy with a person speaking is not yet proven. |
 | 9 | **PERSIST & COMPOUND** | Runs unattended for 7+ days, survives reboots, keeps a goal queue and progress ledger, grows its own roadmap. A complete industry by itself: builds, ships, operates, and sustains what it needs. | Durable queue, ledger, supervisor, installed logon service (hidden Startup launcher `elora-daemon.vbs`; optional Task Scheduler task with admin rights); not yet proven across a 7-day run or a real reboot. |
@@ -339,6 +339,37 @@ faculty never satisfy this goal.
   voice. The logon start itself was not observed across a real logoff/logon (the same
   launcher was run by hand instead); Task Scheduler registration needs admin rights and
   was not enabled.
+
+- **Slice 6c (2026-12-29) — packaging, staged deploy, smoke verification & rollback (BUILD & SHIP).**
+  `elora/builder.py`: added `package()` (deterministic zip archive + SHA-256 manifest inside
+  and beside the zip; refuses failing builds; excludes `dist/`, `build_result.json`,
+  `__pycache__/`, `*.tmp`, `*.pyc`), `deploy()` (checksum verification, safe zip extraction
+  into staging dir, backup of previous live dir under `.backups/`, atomic swap into
+  `<target>/<name>`, post-deploy `unittest` smoke verification with **automatic rollback**
+  on failure, `deployment.json` + `deployments.jsonl` audit log), and `rollback_deploy()`.
+  CLI: `elora.py build --pack --deploy <dir> --version <ver>`, `--name <existing_build>`, and
+  `--rollback <name> --deploy <dir>`. Also fixed `elora/wake.py` so `state/wake.json` records
+  the actual resolved microphone returned by `voice.listen()` plus `fallback_default` instead
+  of always writing `device: ""` when running on the saved preference (`state/voice.json`).
+  Verified: 277-test suite OK (2 skipped), including new `test_builder` (package
+  determinism, failing-build refusal, deploy + checksum tamper rejection + auto-rollback +
+  manual rollback) and `test_wake` (resolved device state reporting); live `voice.listen(1s)`
+  confirmed binding to `Headset (Noise Buds X2 Hands-Free AG Audio)`; live CLI
+  `build --from ... --pack --deploy` + v1.0.1 + `--rollback` verified end-to-end.
+  **Still open toward the full GOD gate:** live spoken-voice accuracy proof (a human speaking
+  into the mic), consistent learning gain across larger held-out sets, and a multi-day / real
+  reboot unattended run.
+
+- **Point-0 audit + Wave 1/2 hardening (2026-12-30) — real tool-calling chat, dynamic routing, Memory Vault & rubric judge gate.**
+  Fixed the root gaps surfaced by the live Point-0 browser/API audit:
+  1. **Real tool-calling chat (`Deck` → `Tools` mode, default ON)**: `elora/server.py` `/api/chat` now calls `run_goal` with `build_default_registry()` (all 20 tools / 7 groups + integrated plugins + skills + lessons) and returns `tool_calls` trace rendered inline in chat bubbles; `elora/loop.py` now records tool `trace` and blocks full-width `<｜DSML｜` / `<|dsml|` leaked tool markup.
+  2. **Dynamic ledger-based router scoring**: `elora/router.py` `eligible_targets()` ranks targets by rolling `ledger.jsonl` health & latency (untested routes get a neutral prior); `config/lanes.json` puts reliable `apinex:free/deepseek-v4.1-flash-1214` (73% ok) first in `coding` ahead of failing `amd:DeepSeek-V4.1-Flash` (16% ok); `Brain` displays real `healthy · degraded / total` stats and refreshes automatically after every chat turn.
+  3. **Fixed learning-loop corruption**: `elora/perception.py` moved idle ticks to `state/perception.jsonl` (stopping eviction of real goal episodes in `state/episodes.jsonl`) and caps `state/reflections.md` at 200 lines (findings only; trimmed 700 KB → 1.4 KB).
+  4. **Real Memory Vault (`elora/memory.py`, `/api/memory`, `Machine` UI)**: note CRUD (`list_notes`, `save_note`, `delete_note`) + BM25-ranked `search_vault` across notes, decisions, and consolidated lessons; `/api/chat` `agent_mode` now records outcomes into `LearningStore` and consolidates automatically.
+  5. **Goal Planner + Rubric Judge Gate (`elora/planner.py`)**: `decompose_goal()` injects concrete step plans; `judge_result()` scores executions 0–10 across execution, cleanliness, tool evidence, and completeness — blocking leaked markup and ungrounded `"done"` claims in `elora/daemon.py` and returning `score`/`judge`/`plan` in `/api/chat`.
+  6. **Honest Machine / Ops UI**: fixed PowerShell `[int]$_.OwningProcess` hashtable bug (`Listening ports` `unknown`: 20/20 → 0/20), unclipped `PID` column, surfaced `ELORA anatomy` real `authority.json` mode and `/api/defense` check names + unrestricted warning note, added `Daemon, Goals & Action Log` (`/api/ops` + `POST /api/goals`), single `<select>` arrows, dismissible banner, HTTP 200 for silent mic, and mobile `390×844` auto-collapsed `History`.
+  Verified: **287 tests OK (2 skipped)**; live Memory Vault CRUD + BM25 (`score=1.155`); live scored `agent_mode` `/api/chat` (`apinex:free/deepseek-v4.1-flash-1214`, `2` real `system.observe` calls, `10.0/10`, `passed=True`, `lessons` expanded to `manual, low-ram, chat:coding`); live browser verified 0 console errors & 0 HTTP 4xx/5xx errors.
+  **Still open toward the full GOD gate:** live human-spoken wake-word proof (`0` detections so far), real multi-day/reboot unattended run, and deeper multi-step autonomous task compounding beyond monitoring/chat.
 
 ## First slices (in order — small, verifiable, building the spine first)
 

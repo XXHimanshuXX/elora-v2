@@ -20,13 +20,21 @@ from urllib.parse import urlsplit
 
 from elora.chats import ChatHistoryStore
 from elora.config import Policy, ServerLimits
+from elora.authority import load_authority
+from elora.daemon import GoalQueue
 from elora.hands import desktop as desktop_hands
+from elora.hands.registry import build_default_registry
+from elora.learning import LearningStore
+from elora.loop import run_goal
+from elora.memory import delete_note, list_notes, save_note, search_vault
 from elora.observatory import collect_observatory
 from elora.persona import build_system_prompt
+from elora.planner import decompose_goal, judge_result
 from elora import voice as voice_mod
 from elora.defense import DefenseAudit
 from elora.router import RequestPolicy, Router, redact_secrets
 from elora.skills import skills_prompt
+from elora.wake import wake_status
 
 CSP_HEADER = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -322,6 +330,20 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._handle_defense()
             return
 
+        if path == "/api/ops":
+            if not self._check_api_auth(require_origin=False):
+                self._reject_auth()
+                return
+            self._handle_ops()
+            return
+
+        if path == "/api/memory":
+            if not self._check_api_auth(require_origin=False):
+                self._reject_auth()
+                return
+            self._handle_memory_get()
+            return
+
         if path in (
             "/api/chat",
             "/api/shutdown",
@@ -331,6 +353,8 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/voice/speak",
             "/api/voice/listen",
             "/api/voice/device",
+            "/api/goals",
+            "/api/memory/delete",
         ):
             self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "POST"})
             return
@@ -399,6 +423,27 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._handle_voice_device()
             return
 
+        if path == "/api/goals":
+            if not self._check_api_auth(require_origin=True):
+                self._reject_auth()
+                return
+            self._handle_goal_add()
+            return
+
+        if path == "/api/memory":
+            if not self._check_api_auth(require_origin=True):
+                self._reject_auth()
+                return
+            self._handle_memory_save()
+            return
+
+        if path == "/api/memory/delete":
+            if not self._check_api_auth(require_origin=True):
+                self._reject_auth()
+                return
+            self._handle_memory_delete()
+            return
+
         if path in _STATIC_ALLOWLIST or path in (
             "/api/status",
             "/api/observatory",
@@ -406,6 +451,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/screen/latest",
             "/api/voice/status",
             "/api/defense",
+            "/api/ops",
         ):
             self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "GET"})
             return
@@ -433,8 +479,45 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
     def do_CONNECT(self) -> None:  # noqa: N802
         self._reject_method()
 
+    def _ledger_stats(self) -> dict[str, dict]:
+        ledger_path = self.server.persona_path.parent / "ledger.jsonl"
+        if not ledger_path.is_file():
+            return {}
+        counts: dict[str, list[int]] = {}
+        lats: dict[str, list[int]] = {}
+        try:
+            lines = ledger_path.read_text(encoding="utf-8", errors="replace").splitlines()[-500:]
+        except OSError:
+            return {}
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            key = f"{rec.get('lane')}:{rec.get('provider')}:{rec.get('model')}"
+            bucket = counts.setdefault(key, [0, 0])
+            bucket[1] += 1
+            if rec.get("outcome") == "ok":
+                bucket[0] += 1
+                ms = rec.get("latency_ms")
+                if isinstance(ms, (int, float)):
+                    lats.setdefault(key, []).append(int(ms))
+        out: dict[str, dict] = {}
+        for key, (ok_n, total_n) in counts.items():
+            samples = lats.get(key) or []
+            out[key] = {
+                "ok": ok_n,
+                "total": total_n,
+                "ok_rate": round(ok_n / total_n, 2) if total_n else None,
+                "avg_ms": int(sum(samples) / len(samples)) if samples else None,
+            }
+        return out
+
     def _handle_status(self) -> None:
         router = self.server.router
+        ledger = self._ledger_stats()
         lanes_summary: dict[str, list[dict]] = {}
         for lane_name, targets in router.lanes.items():
             lanes_summary[lane_name] = [
@@ -444,6 +527,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
                     "enabled": bool(t.enabled),
                     "supports_tools": bool(t.supports_tools),
                     "cooling_down": router.breaker.is_open(t.target_id),
+                    "health": ledger.get(f"{lane_name}:{t.provider}:{t.model}"),
                 }
                 for t in targets
             ]
@@ -456,6 +540,150 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
                 "active_sessions": self.server.sessions.active_count(),
             },
         )
+
+    def _handle_ops(self) -> None:
+        state_dir = self.server.persona_path.parent.parent / "state"
+        def _read_json(name: str) -> dict:
+            p = state_dir / name
+            if not p.is_file():
+                return {}
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                return data if isinstance(data, dict) else {}
+            except (OSError, json.JSONDecodeError):
+                return {}
+
+        def _read_jsonl(name: str, limit: int = 20) -> list[dict]:
+            p = state_dir / name
+            if not p.is_file():
+                return []
+            out: list[dict] = []
+            try:
+                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[-limit:]
+            except OSError:
+                return []
+            for ln in lines:
+                try:
+                    item = json.loads(ln)
+                    if isinstance(item, dict):
+                        out.append(item)
+                except json.JSONDecodeError:
+                    continue
+            return out
+
+        daemon_status = _read_json("status.json")
+        daemon_age_s = None
+        if daemon_status.get("updated_ts"):
+            daemon_age_s = max(0, int(time.time()) - int(daemon_status["updated_ts"]))
+        goals = GoalQueue(state_dir / "goals.json").list()
+        actions = _read_jsonl("actions.jsonl", 20)
+        for act in actions:
+            for k in ("command", "code", "output", "url"):
+                if k in act and isinstance(act[k], str):
+                    act[k] = redact_secrets(act[k])[:300]
+        lessons = LearningStore(state_dir).load_lessons()
+        wake_info = wake_status(state_dir)
+        auth = load_authority(state_dir / "authority.json")
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "daemon": {
+                    "alive": daemon_age_s is not None and daemon_age_s <= 120,
+                    "age_s": daemon_age_s,
+                    **daemon_status,
+                },
+                "wake": wake_info,
+                "authority": auth,
+                "goals": goals[-25:][::-1],
+                "actions": actions[::-1],
+                "lessons": lessons,
+                "ts": int(time.time()),
+            },
+        )
+
+    def _handle_memory_get(self) -> None:
+        from urllib.parse import parse_qs
+
+        qs = parse_qs(urlsplit(self.path).query)
+        q = (qs.get("q") or [""])[0].strip()
+        mem_dir = self.server.persona_path.parent
+        state_dir = mem_dir.parent / "state"
+        notes = list_notes(mem_dir)
+        lessons = LearningStore(state_dir).load_lessons()
+        hits = search_vault(mem_dir, q, limit=20) if q else []
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "query": q,
+                "notes": notes,
+                "lessons": lessons,
+                "hits": hits,
+            },
+        )
+
+    def _handle_memory_save(self) -> None:
+        raw, err_status = self._read_body_bounded(allow_empty=False)
+        if err_status is not None or raw is None:
+            self._send_json(err_status or 400, {"ok": False, "error_code": "bad_request"})
+            return
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error_code": "invalid_json"})
+            return
+        if not isinstance(data, dict):
+            self._send_json(400, {"ok": False, "error_code": "invalid_payload"})
+            return
+        topic = str(data.get("topic") or "").strip()
+        content = str(data.get("content") or "").strip()
+        try:
+            note = save_note(self.server.persona_path.parent, topic, content)
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error_code": "invalid_note", "error": str(exc)})
+            return
+        self._send_json(200, {"ok": True, "note": note})
+
+    def _handle_memory_delete(self) -> None:
+        raw, err_status = self._read_body_bounded(allow_empty=False)
+        if err_status is not None or raw is None:
+            self._send_json(err_status or 400, {"ok": False, "error_code": "bad_request"})
+            return
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error_code": "invalid_json"})
+            return
+        slug = str(data.get("slug") or "").strip() if isinstance(data, dict) else ""
+        try:
+            deleted = delete_note(self.server.persona_path.parent, slug)
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error_code": "invalid_slug", "error": str(exc)})
+            return
+        self._send_json(200 if deleted else 404, {"ok": deleted, "slug": slug})
+
+    def _handle_goal_add(self) -> None:
+        raw, err_status = self._read_body_bounded(allow_empty=False)
+        if err_status is not None or raw is None:
+            self._send_json(err_status or 400, {"ok": False, "error_code": "bad_request"})
+            return
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error_code": "invalid_json"})
+            return
+        title = str(data.get("title") or "").strip() if isinstance(data, dict) else ""
+        if not title:
+            self._send_json(400, {"ok": False, "error_code": "invalid_title"})
+            return
+        lane = str(data.get("lane") or "coding").strip()
+        if lane not in self.server.router.lanes:
+            lane = "coding" if "coding" in self.server.router.lanes else next(iter(self.server.router.lanes), "fast")
+        state_dir = self.server.persona_path.parent.parent / "state"
+        queue = GoalQueue(state_dir / "goals.json")
+        goal = queue.enqueue(title, lane=lane, origin="ui")
+        self._send_json(200, {"ok": True, "goal": goal})
 
     def _handle_chat(self) -> None:
         raw, err_status = self._read_body_bounded(allow_empty=False)
@@ -494,6 +722,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error_code": "invalid_no_memory"})
             return
         no_memory = no_memory_raw
+        agent_mode = bool(data.get("agent_mode", False))
 
         sid_raw = data.get("session_id")
         if sid_raw is None or sid_raw == "":
@@ -560,6 +789,100 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
                 approved_providers=base_rp.approved_providers,
                 allowed_data_categories=frozenset(cats or {"chat"}),
             )
+
+            if agent_mode:
+                state_dir = self.server.persona_path.parent.parent / "state"
+                lessons_text = LearningStore(state_dir).system_prompt_addition()
+                agent_sys = system_prompt or ""
+                if lessons_text:
+                    agent_sys = f"{agent_sys}\n\n{lessons_text}".strip()
+                reg = build_default_registry()
+                reg.load_integrated(self.server.persona_path.parent.parent / "tmp" / "candidates")
+                auth = load_authority(state_dir / "authority.json")
+                enabled = reg.all_groups() if auth.get("granted") else ["files", "system"]
+                # Use a tool-capable lane if the user picked one with no tool targets
+                agent_lane = lane
+                if not any(t.enabled and t.supports_tools for t in self.server.router.lanes.get(agent_lane, [])):
+                    for cand in ("coding", "reasoning", "fast"):
+                        if any(t.enabled and t.supports_tools for t in self.server.router.lanes.get(cand, [])):
+                            agent_lane = cand
+                            break
+                goal_text = message
+                if not no_memory and len(messages) > 2:
+                    recent = messages[-6:-1]
+                    hist_lines = [f"{m['role']}: {str(m.get('content', ''))[:400]}" for m in recent if m.get("role") in ("user", "assistant")]
+                    if hist_lines:
+                        goal_text = "Recent conversation:\n" + "\n".join(hist_lines) + "\n\nCurrent request:\n" + message
+                t_start = time.monotonic()
+                out = run_goal(
+                    goal_text,
+                    self.server.router,
+                    reg,
+                    self.server.policy,
+                    req_policy,
+                    enabled,
+                    agent_sys,
+                    lane=agent_lane,
+                )
+                elapsed_ms = int(out.get("latency_ms") or (time.monotonic() - t_start) * 1000)
+                ok = out.get("status") == "done"
+                safe_text = redact_secrets(str(out.get("text") or ""))
+                trace = out.get("trace") or []
+                for item in trace:
+                    if isinstance(item.get("error"), str):
+                        item["error"] = redact_secrets(item["error"])
+                verdict = judge_result(message, out, trace=trace)
+                plan = decompose_goal(message)
+                # Record real agent chat runs into LearningStore so lessons evolve from real usage.
+                if not no_memory:
+                    try:
+                        ls = LearningStore(state_dir)
+                        ls.record({
+                            "id": session_id[:12],
+                            "origin": f"chat:{agent_lane}",
+                            "title": message[:200],
+                            "status": "done" if (ok and verdict["passed"]) else "failed",
+                            "error": "" if (ok and verdict["passed"]) else ("; ".join(verdict["reasons"]) or str(out.get("blocked") or "")),
+                            "summary": safe_text[:200] if ok else "",
+                            "attempts": int(out.get("steps") or 1),
+                        })
+                        ls.consolidate()
+                    except Exception:
+                        pass
+                if not ok and not safe_text:
+                    safe_text = f"Agent stopped ({out.get('status')}): {redact_secrets(str(out.get('blocked') or 'unknown'))}"
+                if ok and not no_memory:
+                    self.server.sessions.record_turn(session_id, message, safe_text)
+                    self.server.chat_history.record_turn(
+                        session_id,
+                        message,
+                        safe_text,
+                        lane=agent_lane,
+                        provider=str(out.get("provider") or "agent"),
+                        model=str(out.get("model") or agent_lane),
+                        latency_ms=elapsed_ms,
+                    )
+                self._send_json(
+                    200,
+                    {
+                        "ok": ok,
+                        "text": safe_text,
+                        "provider": str(out.get("provider") or "agent"),
+                        "model": str(out.get("model") or agent_lane),
+                        "outcome": str(out.get("status") or ""),
+                        "latency_ms": elapsed_ms,
+                        "fallback_from": [redact_secrets(str(x)) for x in (out.get("fallback_from") or [])],
+                        "error_code": "" if ok else redact_secrets(str(out.get("blocked") or out.get("status") or "agent_error")),
+                        "session_id": session_id,
+                        "agent_mode": True,
+                        "steps": int(out.get("steps") or 0),
+                        "tool_calls": trace,
+                        "score": verdict["score"],
+                        "judge": verdict,
+                        "plan": plan,
+                    },
+                )
+                return
 
             result = self.server.router.ask(
                 messages,
@@ -797,7 +1120,9 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
         }
         if not ok:
             payload["error"] = redact_secrets(str(res.get("error") or "listen failed"))
-        self._send_json(200 if ok else 400, payload)
+        # Silent room (no_speech) is a normal outcome, not an HTTP 400 error.
+        http_status = 200 if (ok or payload["error_code"] == "no_speech") else 400
+        self._send_json(http_status, payload)
 
     def _handle_voice_device(self) -> None:
         raw, err_status = self._read_body_bounded(allow_empty=False)

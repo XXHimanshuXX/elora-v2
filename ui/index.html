@@ -46,7 +46,10 @@
         </div>
       </div>
 
-      <div id="global-banner" class="global-banner is-hidden" role="alert" aria-live="assertive"></div>
+      <div id="global-banner" class="global-banner is-hidden" role="alert" aria-live="assertive">
+        <span id="global-banner-text"></span>
+        <button type="button" id="global-banner-close" class="banner-close" aria-label="Dismiss notification">&times;</button>
+      </div>
 
       <main class="workspace">
         <!-- VIEW 1: DECK (HISTORY + CHAT + MODEL PICKER + ROUTE TRACE) -->
@@ -83,7 +86,12 @@
                     <option value="">Auto (failover)</option>
                   </select>
                 </div>
-                <label class="switch-chip" for="no-memory">
+                <label class="switch-chip" for="agent-mode" title="Allow ELORA to call registered tools (files, shell, Python, system, desktop, web, voice) during chat">
+                  <input type="checkbox" id="agent-mode" checked>
+                  <span class="switch-dot" aria-hidden="true"></span>
+                  <span>Tools</span>
+                </label>
+                <label class="switch-chip" for="no-memory" title="Do not load or save conversation history for this chat">
                   <input type="checkbox" id="no-memory">
                   <span class="switch-dot" aria-hidden="true"></span>
                   <span>Stealth</span>
@@ -99,18 +107,18 @@
                     <option value="">System default</option>
                   </select>
                 </div>
-                <button type="button" id="new-chat-btn" class="btn-quiet">Reset</button>
+                <button type="button" id="new-chat-btn" class="btn-quiet" title="Start a fresh chat thread">Reset</button>
               </div>
 
               <div class="deck-body">
                 <div id="hero" class="hero">
-                  <h1 class="hero-title">What are we running, Master?</h1>
-                  <p class="hero-copy">Pick any exact model above, peek at your live screen under <strong>Eyes &amp; Hands</strong>, or read every process and port under <strong>Machine</strong>. Hands stay locked until you arm them.</p>
+                  <h1 class="hero-title">Command Deck</h1>
+                  <p class="hero-copy">Keep <strong>Tools</strong> on to run shell, Python, file, system, and desktop actions inline. Pin a reliable route in <strong>Brain</strong>, inspect ports and shield posture in <strong>Machine</strong>.</p>
                   <div class="starter-row" role="group" aria-label="Suggested moves">
-                    <button type="button" class="starter" data-lane="fast" data-prompt="Hey ELORA, say hi in two sharp lines.">
+                    <button type="button" class="starter" data-lane="fast" data-prompt="Check current free RAM and disk space on this PC using system.observe, then report the exact numbers.">
                       <span class="starter-text">
-                        <span class="starter-title">Wake ELORA</span>
-                        <span class="starter-sub">Say hi on the fast lane</span>
+                        <span class="starter-title">Live host check</span>
+                        <span class="starter-sub">Verify RAM and disks via tool call</span>
                       </span>
                       <svg class="icon starter-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
                     </button>
@@ -318,6 +326,53 @@
                     </tbody>
                   </table>
                 </div>
+              </section>
+
+              <section class="plate ops-panel" aria-labelledby="ops-title">
+                <div class="panel-head">
+                  <div class="panel-head-text">
+                    <h2 class="panel-title" id="ops-title">Daemon, Goals &amp; Action Log</h2>
+                    <p class="panel-sub" id="ops-summary">Live autonomous loop state, durable goal queue, wake listener, and recent tool executions.</p>
+                  </div>
+                  <button type="button" id="ops-refresh-btn" class="btn-subtle">Refresh Ops</button>
+                </div>
+                <div id="ops-badges" class="chip-row" aria-label="Runtime status"></div>
+                <form id="goal-form" class="inline-row ops-goal-form" autocomplete="off">
+                  <input id="goal-input" type="text" class="text-input" placeholder="Queue an autonomous goal for the background daemon…" aria-label="New daemon goal">
+                  <button type="submit" id="goal-add-btn" class="btn-subtle">Queue goal</button>
+                </form>
+                <div class="ops-columns">
+                  <div>
+                    <h3 class="control-title">Goal queue</h3>
+                    <div id="ops-goals" class="list-stack"><p class="muted-note">Loading goals…</p></div>
+                  </div>
+                  <div>
+                    <h3 class="control-title">Recent tool actions</h3>
+                    <div id="ops-actions" class="list-stack"><p class="muted-note">No actions logged yet.</p></div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="plate memory-panel" id="memory-panel" aria-labelledby="memory-title">
+                <div class="panel-head">
+                  <div class="panel-head-text">
+                    <h2 class="panel-title" id="memory-title">Memory Vault</h2>
+                    <p class="panel-sub" id="memory-summary">Markdown notes, decisions, and consolidated lessons with BM25 search.</p>
+                  </div>
+                  <button type="button" id="memory-refresh-btn" class="btn-subtle">Refresh</button>
+                </div>
+                <form id="memory-search-form" class="inline-row memory-row" autocomplete="off">
+                  <input id="memory-search-input" type="text" class="text-input" placeholder="Search notes, decisions, and lessons…" aria-label="Search memory vault">
+                  <button type="submit" class="btn-subtle">Search</button>
+                </form>
+                <form id="memory-add-form" class="memory-add-form" autocomplete="off">
+                  <input id="memory-topic-input" type="text" class="text-input" placeholder="Note topic (e.g. pc-hardware)" aria-label="Note topic" required>
+                  <textarea id="memory-content-input" rows="2" class="text-input memory-textarea" placeholder="Durable fact, preference, or decision…" aria-label="Note content" required></textarea>
+                  <div class="memory-add-actions">
+                    <button type="submit" class="btn-subtle">Save note</button>
+                  </div>
+                </form>
+                <div id="memory-results" class="ops-columns memory-results"></div>
               </section>
             </div>
           </div>

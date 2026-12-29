@@ -530,6 +530,38 @@ def _cmd_build(args) -> int:
 
     workspace = ROOT / "tmp" / "builds"
     workspace.mkdir(parents=True, exist_ok=True)
+    def _maybe_ship(builder_obj: Builder) -> int:
+        if getattr(args, "pack", False):
+            pkg = builder_obj.package(version=args.version)
+            print(f"Packaged {pkg['name']} v{pkg['version']}: {pkg['archive']} (sha256={pkg['sha256'][:12]}..., {pkg['size_bytes']} bytes)")
+        if getattr(args, "deploy_dir", ""):
+            dep = builder_obj.deploy(Path(args.deploy_dir), version=args.version, timeout_s=args.timeout)
+            status = "DEPLOYED" if dep["ok"] else ("ROLLED BACK" if dep.get("rolled_back") else "FAILED")
+            print(f"Deploy {dep['name']} v{dep['version']}: {status} -> {dep['deployed_to']}")
+            if not dep["ok"]:
+                print(dep.get("test_output", "")[:800], file=sys.stderr)
+                return 1
+        return 0
+
+    if getattr(args, "rollback_name", ""):
+        if not getattr(args, "deploy_dir", ""):
+            print("--rollback requires --deploy <dir>", file=sys.stderr)
+            return 1
+        rb = Builder.rollback_deploy(Path(args.deploy_dir), args.rollback_name)
+        if not rb.get("ok"):
+            print(f"Rollback failed: {rb.get('error')}", file=sys.stderr)
+            return 1
+        print(f"Rolled back {rb['name']} -> restored from {rb['restored_from']}")
+        return 0
+
+    if getattr(args, "build_name", "") and not args.build_source and not args.goal:
+        try:
+            builder = Builder(workspace, name=args.build_name)
+            return _maybe_ship(builder)
+        except BuildError as exc:
+            print(f"Ship rejected: {exc}", file=sys.stderr)
+            return 1
+
     if args.build_source:
         src = Path(args.build_source)
         if not src.is_file():
@@ -552,7 +584,12 @@ def _cmd_build(args) -> int:
         print(f"  files: {', '.join(result['files'])}")
         if not result["ok"]:
             print(result["output"][:800], file=sys.stderr)
-        return 0 if result["ok"] else 1
+            return 1
+        try:
+            return _maybe_ship(builder)
+        except BuildError as exc:
+            print(f"Ship rejected: {exc}", file=sys.stderr)
+            return 1
     # goal-driven build: model generates the files
     from elora.router import RequestPolicy
 
@@ -628,7 +665,12 @@ def _cmd_build(args) -> int:
     print(f"  files: {', '.join(result['files'])}")
     if not result["ok"]:
         print(result["output"][:800], file=sys.stderr)
-    return 0 if result["ok"] else 1
+        return 1
+    try:
+        return _maybe_ship(builder)
+    except BuildError as exc:
+        print(f"Ship rejected: {exc}", file=sys.stderr)
+        return 1
 
 
 def _cmd_voice(args) -> int:
@@ -1187,6 +1229,11 @@ def main(argv: list[str] | None = None) -> int:
     p_build = sub.add_parser("build", help="Build a small project and verify its tests (GOD Goal slice 6 / BUILD)")
     p_build.add_argument("goal", nargs="?", default="", help="Build goal text (model generates files)")
     p_build.add_argument("--from", dest="build_source", default="", help="JSON build spec file (name + files)")
+    p_build.add_argument("--name", dest="build_name", default="", help="Existing build name under tmp/builds for --pack/--deploy")
+    p_build.add_argument("--pack", action="store_true", help="Package a passing build into dist/ (zip + SHA-256 manifest)")
+    p_build.add_argument("--deploy", dest="deploy_dir", default="", help="Deploy a passing build to <dir>/<name> with backup and smoke tests")
+    p_build.add_argument("--version", default="0.1.0", help="Package/deploy version string")
+    p_build.add_argument("--rollback", dest="rollback_name", default="", help="Restore newest backup for <name> under --deploy <dir>")
     p_build.add_argument("--timeout", type=float, default=30.0, help="Test timeout in seconds")
     p_build.add_argument("--debug-rounds", type=int, default=3, help="Model fix attempts on failing tests")
 

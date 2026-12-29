@@ -301,6 +301,50 @@ class Router:
         self.ledger = ledger
         self.breaker = breaker or CircuitBreaker(policy.cooldown_s, policy.max_cooldown_s)
         self._mono = mono_clock
+        self._ledger_cache_ts: float = -999.0
+        self._ledger_cache: dict[str, tuple[float, float, int]] = {}
+
+    def _load_ledger_ranking(self) -> dict[str, tuple[float, float, int]]:
+        """Return ``lane:provider:model -> (ok_rate, avg_ms, total)`` cached for 5s."""
+        if self.ledger is None:
+            return {}
+        now = self._mono()
+        if (now - self._ledger_cache_ts) < 5.0:
+            return self._ledger_cache
+        self._ledger_cache_ts = now
+        path = getattr(self.ledger, "path", None)
+        if not path or not Path(path).is_file():
+            self._ledger_cache = {}
+            return self._ledger_cache
+        counts: dict[str, list[int]] = {}
+        lats: dict[str, list[int]] = {}
+        try:
+            lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()[-500:]
+        except OSError:
+            self._ledger_cache = {}
+            return self._ledger_cache
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            key = f"{rec.get('lane')}:{rec.get('provider')}:{rec.get('model')}"
+            bucket = counts.setdefault(key, [0, 0])
+            bucket[1] += 1
+            if rec.get("outcome") == "ok":
+                bucket[0] += 1
+                ms = rec.get("latency_ms")
+                if isinstance(ms, (int, float)):
+                    lats.setdefault(key, []).append(int(ms))
+        out: dict[str, tuple[float, float, int]] = {}
+        for key, (ok_n, total_n) in counts.items():
+            samples = lats.get(key) or []
+            avg_ms = sum(samples) / len(samples) if samples else 15000.0
+            out[key] = (ok_n / total_n, avg_ms, total_n)
+        self._ledger_cache = out
+        return out
 
     def eligible_targets(
         self,
@@ -329,6 +373,20 @@ class Router:
             out.append(t)
         if preferred_target and not pin_target:
             out.sort(key=lambda t: 0 if t.target_id == preferred_target else 1)
+        elif not pin_target and self.ledger is not None and len(out) > 1:
+            stats = self._load_ledger_ranking()
+            if stats:
+                def _rank(idx_target: tuple[int, LaneTarget]) -> tuple[int, float, float, int]:
+                    idx, t = idx_target
+                    info = stats.get(f"{lane}:{t.provider}:{t.model}")
+                    if info is None or info[2] < 2:
+                        # Neutral middle tier for untested routes so new targets stay discoverable
+                        return (1, -0.70, 5000.0, idx)
+                    ok_rate, avg_ms, _total = info
+                    tier = 0 if ok_rate >= 0.5 else 2
+                    return (tier, -ok_rate, avg_ms, idx)
+
+                out = [t for _, t in sorted(enumerate(out), key=_rank)]
         return out
 
     def ask(

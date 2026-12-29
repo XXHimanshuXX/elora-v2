@@ -129,15 +129,16 @@ class PerceptionTests(unittest.TestCase):
         p = self._perception()
         for _ in range(205):
             p.perceive()
-        lines = (self.dir / "episodes.jsonl").read_text(encoding="utf-8").splitlines()
+        lines = (self.dir / "perception.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 200)
         self.assertEqual(json.loads(lines[-1])["ts"] > 0, True)
         self.assertEqual(len(p.recent_episodes(5)), 5)
-        self.assertTrue((self.dir / "reflections.md").is_file())
+        self.assertFalse((self.dir / "reflections.md").is_file())  # idle cycles do not bloat scratchpad
         # cooldown state survives restart via episodes
         p2 = self._perception(env={**_clean_env(), "ram_free_mb": 10.0}, goal_cooldown_s=9999)
         p2._last_generated["low-ram"] = 9_999_999_999
         self.assertEqual(len(p2.perceive()["generated_keys"]), 0)
+        self.assertTrue((self.dir / "reflections.md").is_file())  # findings DO write reflections
 
     def test_reflex_goal_is_added_when_model_returns_one(self) -> None:
         p = self._perception()

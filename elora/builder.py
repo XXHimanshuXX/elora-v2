@@ -11,11 +11,14 @@ Stdlib only. No network.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +36,25 @@ def _validate_name(name: str) -> str:
     if not clean or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in clean):
         raise BuildError(f"invalid build name: {name!r}")
     return clean[:60]
+
+
+def _validate_version(version: str) -> str:
+    clean = str(version or "").strip()
+    if not clean or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for c in clean):
+        raise BuildError(f"invalid version: {version!r}")
+    return clean[:40]
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 class BuildResult(dict):
@@ -194,3 +216,239 @@ class Builder:
         record["rounds"] = rounds
         _atomic_write(self.project_dir / "build_result.json", record)
         return BuildResult(record)
+
+    def _collect_package_files(self) -> list[Path]:
+        if not self.project_dir.is_dir():
+            raise BuildError("nothing has been built yet — call scaffold/build first")
+        out: list[Path] = []
+        for p in sorted(self.project_dir.rglob("*")):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(self.project_dir)
+            if any(part in ("dist", "__pycache__", ".backups") for part in rel.parts):
+                continue
+            if p.name == "build_result.json" or p.suffix in (".pyc", ".tmp"):
+                continue
+            if p.suffix in ALLOWED_SUFFIXES:
+                out.append(p)
+        return out
+
+    def _latest_build_record(self) -> dict[str, Any]:
+        meta = self.project_dir / "build_result.json"
+        if not meta.is_file():
+            raise BuildError("no build_result.json — run build() and pass tests before packaging")
+        try:
+            data = json.loads(meta.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise BuildError(f"corrupt build_result.json: {exc}") from exc
+        if not isinstance(data, dict):
+            raise BuildError("corrupt build_result.json: expected object")
+        return data
+
+    def package(self, *, out_dir: Path | None = None, version: str = "0.1.0", require_passing: bool = True) -> BuildResult:
+        """Package a passing build into a deterministic zip archive + SHA-256 manifest."""
+        ver = _validate_version(version)
+        if not self.name:
+            self.name = _validate_name(self.project_dir.name)
+        record = self._latest_build_record()
+        if require_passing and not record.get("ok"):
+            raise BuildError("refusing to package a failing build")
+        files = self._collect_package_files()
+        if not files:
+            raise BuildError("no packageable files found in project")
+        dist = Path(out_dir) if out_dir is not None else self.project_dir / "dist"
+        dist.mkdir(parents=True, exist_ok=True)
+        archive_path = dist / f"{self.name}-{ver}.zip"
+        manifest_path = dist / f"{self.name}-{ver}.manifest.json"
+        file_hashes: dict[str, str] = {}
+        tmp_zip = archive_path.with_suffix(".zip.tmp")
+        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for p in files:
+                rel = p.relative_to(self.project_dir).as_posix()
+                data = p.read_bytes()
+                file_hashes[rel] = _sha256_bytes(data)
+                zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(zi, data)
+            manifest_inner = {
+                "name": self.name,
+                "version": ver,
+                "files": file_hashes,
+            }
+            zi = zipfile.ZipInfo("manifest.json", date_time=(2026, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(zi, json.dumps(manifest_inner, indent=2, sort_keys=True))
+        os.replace(tmp_zip, archive_path)
+        archive_sha = _sha256_file(archive_path)
+        manifest = {
+            "ok": True,
+            "name": self.name,
+            "version": ver,
+            "ts": _now(),
+            "archive": str(archive_path),
+            "manifest": str(manifest_path),
+            "sha256": archive_sha,
+            "size_bytes": archive_path.stat().st_size,
+            "files": file_hashes,
+        }
+        _atomic_write(manifest_path, manifest)
+        record["package"] = {
+            "version": ver,
+            "archive": str(archive_path),
+            "manifest": str(manifest_path),
+            "sha256": archive_sha,
+            "size_bytes": manifest["size_bytes"],
+            "file_count": len(file_hashes),
+            "ts": manifest["ts"],
+        }
+        _atomic_write(self.project_dir / "build_result.json", record)
+        return BuildResult(manifest)
+
+    def _verify_and_extract(self, archive_path: Path, manifest: dict[str, Any], dest_dir: Path) -> None:
+        expected = str(manifest.get("sha256") or "")
+        actual = _sha256_file(archive_path)
+        if not expected or actual != expected:
+            raise BuildError(f"archive checksum mismatch: expected {expected[:12]}, got {actual[:12]}")
+        dest_root = dest_dir.resolve()
+        dest_root.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            for member in zf.infolist():
+                rel_text = member.filename
+                rel_path = Path(rel_text)
+                if (
+                    not rel_text
+                    or rel_path.is_absolute()
+                    or rel_text.startswith(("/", "\\"))
+                    or ":" in rel_text
+                    or ".." in rel_path.parts
+                ):
+                    raise BuildError(f"unsafe path in archive: {rel_text!r}")
+                target = (dest_root / rel_path).resolve()
+                if not str(target).lower().startswith(str(dest_root).lower()):
+                    raise BuildError(f"archive entry escapes target: {rel_text!r}")
+                if member.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(zf.read(member))
+
+    def _run_tests_in(self, target_dir: Path, *, timeout_s: float = 30.0) -> dict[str, Any]:
+        prev = self.project_dir
+        try:
+            self.project_dir = target_dir
+            return self.run_tests(timeout_s=timeout_s)
+        finally:
+            self.project_dir = prev
+
+    def _append_deploy_log(self, target_root: Path, entry: dict[str, Any]) -> None:
+        log = target_root / "deployments.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=True) + "\n")
+
+    def deploy(
+        self,
+        target_dir: Path,
+        *,
+        version: str = "0.1.0",
+        out_dir: Path | None = None,
+        verify_tests: bool = True,
+        timeout_s: float = 30.0,
+    ) -> BuildResult:
+        """Verify, extract to staging, swap into ``target_dir/<name>`` with backup, and smoke-test.
+
+        Automatically rolls back to the previous deployment if post-deploy tests fail.
+        """
+        ver = _validate_version(version)
+        if not self.name:
+            self.name = _validate_name(self.project_dir.name)
+        dist = Path(out_dir) if out_dir is not None else self.project_dir / "dist"
+        archive_path = dist / f"{self.name}-{ver}.zip"
+        manifest_path = dist / f"{self.name}-{ver}.manifest.json"
+        if archive_path.is_file() and manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        else:
+            manifest = dict(self.package(out_dir=dist, version=ver))
+        target_root = Path(target_dir).resolve()
+        target_root.mkdir(parents=True, exist_ok=True)
+        live_dir = target_root / self.name
+        backups_dir = target_root / ".backups"
+        stamp = str(int(time.time() * 1000))
+        staging_dir = target_root / f".staging-{self.name}-{stamp}"
+        backup_path: Path | None = None
+        try:
+            self._verify_and_extract(archive_path, manifest, staging_dir)
+            if live_dir.exists():
+                backups_dir.mkdir(parents=True, exist_ok=True)
+                backup_path = backups_dir / f"{self.name}-{stamp}"
+                os.replace(live_dir, backup_path)
+            os.replace(staging_dir, live_dir)
+        except Exception:
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
+
+        test_ok = True
+        test_output = ""
+        rolled_back = False
+        if verify_tests and any(live_dir.rglob("test_*.py")):
+            res = self._run_tests_in(live_dir, timeout_s=timeout_s)
+            test_ok = bool(res["ok"])
+            test_output = str(res["output"])[:1500]
+            if not test_ok:
+                rolled_back = True
+                failed_dir = backups_dir / f"{self.name}-failed-{stamp}"
+                backups_dir.mkdir(parents=True, exist_ok=True)
+                os.replace(live_dir, failed_dir)
+                if backup_path is not None and backup_path.exists():
+                    os.replace(backup_path, live_dir)
+
+        record = {
+            "ok": test_ok,
+            "name": self.name,
+            "version": ver,
+            "ts": _now(),
+            "deployed_to": str(live_dir),
+            "archive": str(archive_path),
+            "sha256": str(manifest.get("sha256") or ""),
+            "backup": str(backup_path) if backup_path else "",
+            "rolled_back": rolled_back,
+            "verify_tests": verify_tests,
+            "test_output": test_output,
+        }
+        if test_ok:
+            _atomic_write(live_dir / "deployment.json", record)
+        self._append_deploy_log(target_root, {"event": "deploy", **record})
+        return BuildResult(record)
+
+    @classmethod
+    def rollback_deploy(cls, target_dir: Path, name: str) -> BuildResult:
+        """Restore the newest backup for ``name`` inside ``target_dir``."""
+        clean = _validate_name(name)
+        target_root = Path(target_dir).resolve()
+        live_dir = target_root / clean
+        backups_dir = target_root / ".backups"
+        if not backups_dir.is_dir():
+            return BuildResult({"ok": False, "name": clean, "error": "no backups directory"})
+        candidates = sorted(
+            (p for p in backups_dir.iterdir() if p.is_dir() and p.name.startswith(f"{clean}-") and "-failed-" not in p.name),
+            key=lambda p: p.name,
+        )
+        if not candidates:
+            return BuildResult({"ok": False, "name": clean, "error": f"no backup found for {clean}"})
+        chosen = candidates[-1]
+        if live_dir.exists():
+            shutil.rmtree(live_dir, ignore_errors=True)
+        os.replace(chosen, live_dir)
+        entry = {
+            "event": "rollback",
+            "ok": True,
+            "name": clean,
+            "ts": _now(),
+            "restored_from": str(chosen),
+            "deployed_to": str(live_dir),
+        }
+        log = target_root / "deployments.jsonl"
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=True) + "\n")
+        return BuildResult(entry)

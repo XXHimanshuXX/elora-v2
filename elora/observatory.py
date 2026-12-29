@@ -28,13 +28,14 @@ $procs = Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -Fir
   }
 }
 $procMap = @{}
-Get-Process | ForEach-Object { $procMap[$_.Id] = $_.ProcessName }
+Get-Process | ForEach-Object { $procMap[[int]$_.Id] = $_.ProcessName }
 $listeners = Get-NetTCPConnection -State Listen | Sort-Object LocalPort -Unique | Select-Object -First 20 | ForEach-Object {
+  $ownPid = [int]$_.OwningProcess
   [pscustomobject]@{
     port = $_.LocalPort
     addr = $_.LocalAddress
-    pid = $_.OwningProcess
-    process = if ($procMap.ContainsKey($_.OwningProcess)) { $procMap[$_.OwningProcess] } else { 'unknown' }
+    pid = $ownPid
+    process = if ($procMap.ContainsKey($ownPid)) { $procMap[$ownPid] } else { 'unknown' }
   }
 }
 $fw = Get-NetFirewallProfile | ForEach-Object {
@@ -150,6 +151,18 @@ def collect_observatory(
         except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
             probe_error = type(exc).__name__
 
+    from elora.authority import load_authority
+    auth = load_authority()
+    if auth.get("unrestricted"):
+        gate_detail = "unrestricted: all path & hand gates open by owner grant"
+        gate_status = "open"
+    elif auth.get("granted"):
+        gate_detail = f"full authority ({len(auth.get('scopes') or [])} scopes)"
+        gate_status = "live"
+    else:
+        gate_detail = "default-deny & arms toggle"
+        gate_status = "live"
+
     snapshot: dict[str, Any] = {
         "ok": True,
         "ram": {
@@ -171,12 +184,13 @@ def collect_observatory(
         "startup": ps_data.get("startup", []),
         "anatomy": [
             {"id": "brain", "name": "Brain / Router", "status": "live", "detail": "elora/router.py · failover & cooldowns"},
-            {"id": "control", "name": "Control Unit / Gates", "status": "live", "detail": "elora/policy.py · default-deny & arms toggle"},
+            {"id": "control", "name": "Control Unit / Gates", "status": gate_status, "detail": f"elora/policy.py · {gate_detail}"},
             {"id": "memory", "name": "Memory Vault", "status": "live", "detail": f"elora/memory.py · {_count_memory_items(memory_dir)['notes']} notes"},
-            {"id": "hands", "name": "Desktop Hands", "status": "live", "detail": "open · focus · click · type · keys (gated)"},
+            {"id": "hands", "name": "Desktop Hands", "status": "live", "detail": "open · focus · click · type · keys (gated in UI)"},
             {"id": "eyes", "name": "Screen Eyes", "status": "live", "detail": "live PNG capture + click-to-act canvas"},
-            {"id": "shield", "name": "Defense Shield", "status": "live", "detail": "read-only ports · processes · Defender · startup"},
+            {"id": "shield", "name": "Defense Shield", "status": "live", "detail": "read-only ports · processes · Defender · audit"},
         ],
+        "authority": auth,
         "memory_stats": _count_memory_items(memory_dir),
         "policy": {
             "allowed_roots": [str(p) for p in policy.allowed_roots],

@@ -7,6 +7,8 @@
   const coreDot = document.getElementById("core-dot");
   const statusPill = document.getElementById("status-pill");
   const globalBanner = document.getElementById("global-banner");
+  const globalBannerText = document.getElementById("global-banner-text");
+  const globalBannerClose = document.getElementById("global-banner-close");
   const stopServerBtn = document.getElementById("stop-server-btn");
   const deckShell = document.querySelector(".deck-shell");
   const historyToggleBtn = document.getElementById("history-toggle-btn");
@@ -27,6 +29,7 @@
   // Deck controls
   const laneSelect = document.getElementById("lane-select");
   const targetSelect = document.getElementById("target-select");
+  const agentModeBox = document.getElementById("agent-mode");
   const noMemoryBox = document.getElementById("no-memory");
   const newChatBtn = document.getElementById("new-chat-btn");
   const heroEl = document.getElementById("hero");
@@ -69,6 +72,21 @@
   const defenseRefreshBtn = document.getElementById("defense-refresh-btn");
   const procsBody = document.getElementById("procs-body");
   const portsBody = document.getElementById("ports-body");
+  const opsRefreshBtn = document.getElementById("ops-refresh-btn");
+  const opsSummary = document.getElementById("ops-summary");
+  const opsBadges = document.getElementById("ops-badges");
+  const opsGoals = document.getElementById("ops-goals");
+  const opsActions = document.getElementById("ops-actions");
+  const goalForm = document.getElementById("goal-form");
+  const goalInput = document.getElementById("goal-input");
+  const memoryRefreshBtn = document.getElementById("memory-refresh-btn");
+  const memorySummary = document.getElementById("memory-summary");
+  const memorySearchForm = document.getElementById("memory-search-form");
+  const memorySearchInput = document.getElementById("memory-search-input");
+  const memoryAddForm = document.getElementById("memory-add-form");
+  const memoryTopicInput = document.getElementById("memory-topic-input");
+  const memoryContentInput = document.getElementById("memory-content-input");
+  const memoryResults = document.getElementById("memory-results");
 
   let sessionId = "";
   let busy = false;
@@ -84,15 +102,20 @@
 
   function showBanner(msg, isErr) {
     if (!globalBanner) return;
-    globalBanner.textContent = msg;
+    if (globalBannerText) globalBannerText.textContent = msg;
+    else globalBanner.textContent = msg;
     globalBanner.classList.remove("is-hidden");
     globalBanner.classList.toggle("is-err", Boolean(isErr));
     clearTimeout(bannerTimer);
-    if (!isErr) {
-      bannerTimer = setTimeout(() => {
-        globalBanner.classList.add("is-hidden");
-      }, 4500);
-    }
+    bannerTimer = setTimeout(() => {
+      globalBanner.classList.add("is-hidden");
+    }, isErr ? 8000 : 4500);
+  }
+  if (globalBannerClose) {
+    globalBannerClose.addEventListener("click", () => {
+      clearTimeout(bannerTimer);
+      globalBanner.classList.add("is-hidden");
+    });
   }
 
   function handleAuthStatus(status) {
@@ -255,6 +278,8 @@
     if (name === "machine") {
       loadObservatory();
       loadDefense();
+      loadOps();
+      loadMemory();
     }
     if (name === "hands") loadWindows();
   }
@@ -371,7 +396,7 @@
     return root;
   }
 
-  function appendMessage(role, text, meta) {
+  function appendMessage(role, text, meta, toolCalls) {
     const card = document.createElement("div");
     card.className = `msg msg-${role}`;
     if (meta) {
@@ -379,6 +404,23 @@
       m.className = "msg-meta";
       m.textContent = meta;
       card.appendChild(m);
+    }
+    if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+      const list = document.createElement("div");
+      list.className = "tool-trace-list";
+      for (const tc of toolCalls) {
+        const row = document.createElement("div");
+        row.className = `tool-trace-item${tc.ok ? "" : " is-fail"}`;
+        const left = document.createElement("span");
+        const argsStr = tc.args ? JSON.stringify(tc.args).slice(0, 90) : "";
+        left.textContent = `${tc.capability}(${argsStr})`;
+        const right = document.createElement("span");
+        right.textContent = `${tc.ok ? "ok" : (tc.status || "err")} · ${tc.elapsed_ms ?? 0}ms`;
+        row.appendChild(left);
+        row.appendChild(right);
+        list.appendChild(row);
+      }
+      card.appendChild(list);
     }
     if (role === "assistant") {
       card.appendChild(renderMarkdownSafe(text));
@@ -430,12 +472,15 @@
 
   function renderBrain() {
     clearEl(brainGrid);
-    let live = 0;
+    let healthy = 0;
+    let degraded = 0;
     let total = 0;
     for (const [lane, targets] of Object.entries(statusLanes)) {
       for (const t of targets || []) {
         total += 1;
-        if (t.enabled) live += 1;
+        const pct = t.health && typeof t.health.total === "number" && t.health.total > 0 ? Math.round((t.health.ok_rate || 0) * 100) : null;
+        if (t.enabled && !t.cooling_down && (pct === null || pct >= 50)) healthy += 1;
+        else if (t.enabled) degraded += 1;
         const card = document.createElement("button");
         card.type = "button";
         card.className = "model-card";
@@ -468,9 +513,27 @@
         slug.className = "model-slug";
         slug.textContent = t.model;
 
+        const healthEl = document.createElement("div");
+        healthEl.className = "model-health";
+        if (t.health && typeof t.health.total === "number" && t.health.total > 0) {
+          const pct = Math.round((t.health.ok_rate || 0) * 100);
+          const avg = typeof t.health.avg_ms === "number" ? ` · ${(t.health.avg_ms / 1000).toFixed(1)}s` : "";
+          healthEl.textContent = `Ledger: ${pct}% (${t.health.ok}/${t.health.total})${avg}`;
+          if (pct >= 70) healthEl.classList.add("is-good");
+          else if (pct < 50) healthEl.classList.add("is-bad");
+          if (pct < 50 && t.enabled && !t.cooling_down) {
+            badge.classList.remove("state-live");
+            badge.classList.add("state-cool");
+            badge.textContent = "DEGRADED";
+          }
+        } else {
+          healthEl.textContent = "Ledger: no calls yet";
+        }
+
         card.appendChild(top);
         card.appendChild(prov);
         card.appendChild(slug);
+        card.appendChild(healthEl);
         card.addEventListener("click", () => {
           laneSelect.value = lane;
           populateTargets(lane, `${t.provider}:${t.model}`);
@@ -486,7 +549,7 @@
       p.textContent = "No lanes reported yet. Press Refresh to ask the router again.";
       brainGrid.appendChild(p);
     }
-    brainSummary.textContent = `${live} live / ${total} configured models — click any live card to pin it in Deck.`;
+    brainSummary.textContent = `${healthy} healthy · ${degraded} degraded / ${total} configured models — click any card to pin it in Deck.`;
   }
 
   async function sendMessage(text) {
@@ -505,10 +568,12 @@
     setStatus("Routing…", "warn");
 
     try {
+      const useTools = Boolean(agentModeBox && agentModeBox.checked);
       const payload = {
         message: text,
         lane: laneSelect.value,
         no_memory: Boolean(noMemoryBox.checked),
+        agent_mode: useTools,
       };
       if (sessionId && !noMemoryBox.checked) payload.session_id = sessionId;
       if (targetSelect.value) {
@@ -529,19 +594,25 @@
       const prov = data.provider || "none";
       const mod = data.model || "none";
       const lat = typeof data.latency_ms === "number" ? `${data.latency_ms}ms` : "-";
-      const chain = fb.length > 0 ? `${fb.join(" → ")} → ${prov}:${mod} (${lat})` : `${prov}:${mod} (${lat})`;
+      const tcalls = Array.isArray(data.tool_calls) ? data.tool_calls : [];
+      const toolSuffix = tcalls.length > 0 ? ` · ${tcalls.length} tool${tcalls.length === 1 ? "" : "s"}` : "";
+      const scoreSuffix = typeof data.score === "number" ? ` · ${data.score}/10` : "";
+      const chain = fb.length > 0 ? `${fb.join(" → ")} → ${prov}:${mod} (${lat})${toolSuffix}${scoreSuffix}` : `${prov}:${mod} (${lat})${toolSuffix}${scoreSuffix}`;
 
       if (data.ok) {
         traceText.textContent = chain;
         setStatus(`${prov} · ${lat}`, fb.length > 0 ? "warn" : "ok");
-        appendMessage("assistant", data.text || "", `${prov} · ${mod} · ${lat}`);
+        appendMessage("assistant", data.text || "", `${prov} · ${mod} · ${lat}${toolSuffix}${scoreSuffix}`, tcalls);
         if (voiceReplyBox && voiceReplyBox.checked && data.text) speakText(data.text);
         if (!noMemoryBox.checked) loadSessions();
+        // Refresh Brain ledger stats asynchronously so reliability badges stay live.
+        refreshStatus();
       } else {
         const err = data.error_code || data.outcome || `http_${resp.status}`;
         traceText.textContent = `${chain} · ${err}`;
         setStatus(err, "err");
-        appendMessage("system", `Request failed: ${err}. Try another lane or pin a different model in Brain, then send again.`, chain);
+        appendMessage("system", data.text || `Request failed: ${err}. Try another lane or pin a different model in Brain, then send again.`, chain, tcalls);
+        refreshStatus();
       }
     } catch (_err) {
       traceText.textContent = "Network error communicating with server";
@@ -628,8 +699,9 @@
         input.value = data.heard;
         form.requestSubmit();
       } else {
-        const msg = data.error || (data.error_code === "no_speech" ? "No speech recognized." : "Voice input failed.");
-        showBanner(`Listen: ${msg}`, true);
+        const isSilence = data.error_code === "no_speech";
+        const msg = data.error || (isSilence ? "No speech recognized." : "Voice input failed.");
+        showBanner(isSilence ? `Mic (${data.device || "default"}): no speech heard.` : `Listen: ${msg}`, !isSilence);
       }
     } catch (_err) {
       showBanner("Listen failed.", true);
@@ -766,7 +838,7 @@
         const n = document.createElement("div");
         n.className = "anatomy-name";
         const dot = document.createElement("span");
-        dot.className = "status-dot";
+        dot.className = `status-dot${a.status === "open" ? " state-dot-open" : ""}`;
         n.appendChild(dot);
         n.appendChild(document.createTextNode(a.name));
         const det = document.createElement("div");
@@ -874,31 +946,242 @@
       if (d.healthy) {
         const p = document.createElement("p");
         p.className = "muted-note";
-        p.textContent = `Shield clear — ${(d.checks || []).length} checks, no findings.`;
+        const checkNames = (d.checks || []).join(", ");
+        p.textContent = `Shield clear — ${(d.checks || []).length} checks passed${checkNames ? ` (${checkNames})` : ""}.`;
         defenseFindings.appendChild(p);
-        return;
-      }
-      for (const f of d.findings || []) {
-        const row = document.createElement("div");
-        row.className = "defense-finding";
-        const badge = document.createElement("span");
-        badge.className = `state-badge ${f.severity === "high" ? "state-cool" : "state-off"}`;
-        badge.textContent = String(f.severity || "info").toUpperCase();
-        const text = document.createElement("span");
-        text.className = "defense-text";
-        text.textContent = `${f.key}: ${f.message}`;
-        row.appendChild(badge);
-        row.appendChild(text);
-        defenseFindings.appendChild(row);
+      } else {
+        for (const f of d.findings || []) {
+          const row = document.createElement("div");
+          row.className = "defense-finding";
+          const badge = document.createElement("span");
+          badge.className = `state-badge ${f.severity === "high" ? "state-cool" : "state-off"}`;
+          badge.textContent = String(f.severity || "info").toUpperCase();
+          const text = document.createElement("span");
+          text.className = "defense-text";
+          text.textContent = `${f.key}: ${f.message}`;
+          row.appendChild(badge);
+          row.appendChild(text);
+          defenseFindings.appendChild(row);
+        }
       }
       for (const n of d.notes || []) {
-        const p = document.createElement("p");
-        p.className = "muted-note";
-        p.textContent = `Note: ${n}`;
+        const p = document.createElement("div");
+        p.className = "defense-note";
+        p.textContent = `⚠ ${n}`;
         defenseFindings.appendChild(p);
       }
     } catch (_err) {
       // Keep the observatory usable if the shield audit fails.
+    }
+  }
+
+  async function loadOps() {
+    if (!opsGoals || !opsActions || !opsBadges) return;
+    try {
+      const resp = await fetch("/api/ops", { method: "GET", headers: apiHeaders(false) });
+      if (handleAuthStatus(resp.status) || !resp.ok) return;
+      const d = await resp.json();
+      if (!d.ok) return;
+
+      clearEl(opsBadges);
+      const dm = d.daemon || {};
+      const wk = d.wake || {};
+      const auth = d.authority || {};
+      const badgeDefs = [
+        [dm.alive ? `Daemon: PID ${dm.pid} (${dm.cycles || 0} cyc · ${dm.age_s ?? "?"}s ago)` : "Daemon: offline", dm.alive ? "state-live" : "state-cool"],
+        [wk.alive ? `Wake mic: ${(wk.state || {}).device || "default"}` : "Wake: offline", wk.alive ? "state-live" : "state-off"],
+        [auth.unrestricted ? "Authority: UNRESTRICTED" : (auth.granted ? "Authority: FULL" : "Authority: default-deny"), auth.unrestricted ? "state-cool" : "state-live"],
+        [`Lessons: ${Object.keys(d.lessons || {}).length}`, "state-live"],
+      ];
+      for (const [label, cls] of badgeDefs) {
+        const b = document.createElement("span");
+        b.className = `state-badge ${cls}`;
+        b.textContent = label;
+        opsBadges.appendChild(b);
+      }
+      if (opsSummary) {
+        opsSummary.textContent = `Queue: ${(d.goals || []).length} recent · Actions logged: ${(d.actions || []).length} · Wake detections: ${(wk.state || {}).detections ?? 0}`;
+      }
+
+      clearEl(opsGoals);
+      if ((d.goals || []).length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No goals queued yet.";
+        opsGoals.appendChild(p);
+      } else {
+        for (const g of (d.goals || []).slice(0, 10)) {
+          const row = document.createElement("div");
+          row.className = "ops-row";
+          const top = document.createElement("div");
+          top.className = "ops-row-top";
+          const metaSpan = document.createElement("span");
+          metaSpan.textContent = `${g.status} · ${g.origin || "manual"} · ${g.lane || "coding"}`;
+          top.appendChild(metaSpan);
+          if (typeof g.score === "number") {
+            const sp = document.createElement("span");
+            sp.className = `score-pill${g.score < 5 ? " is-low" : ""}`;
+            sp.textContent = `${g.score}/10`;
+            top.appendChild(sp);
+          }
+          const title = document.createElement("div");
+          title.className = "ops-row-title";
+          title.textContent = g.title || g.id;
+          row.appendChild(top);
+          row.appendChild(title);
+          opsGoals.appendChild(row);
+        }
+      }
+
+      clearEl(opsActions);
+      if ((d.actions || []).length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No tool executions logged yet.";
+        opsActions.appendChild(p);
+      } else {
+        for (const a of (d.actions || []).slice(0, 10)) {
+          const row = document.createElement("div");
+          row.className = "ops-row";
+          const top = document.createElement("div");
+          top.className = "ops-row-top";
+          top.textContent = `${a.capability || "action"} · rc=${a.returncode ?? "-"} · ${a.elapsed_ms ?? 0}ms`;
+          const title = document.createElement("div");
+          title.className = "ops-row-title";
+          title.textContent = a.command || a.code || a.url || JSON.stringify(a).slice(0, 120);
+          row.appendChild(top);
+          row.appendChild(title);
+          opsActions.appendChild(row);
+        }
+      }
+    } catch (_err) {
+      // keep UI usable
+    }
+  }
+
+  async function loadMemory(query) {
+    if (!memoryResults) return;
+    const q = query !== undefined ? String(query).trim() : (memorySearchInput ? memorySearchInput.value.trim() : "");
+    try {
+      const url = q ? `/api/memory?q=${encodeURIComponent(q)}` : "/api/memory";
+      const resp = await fetch(url, { method: "GET", headers: apiHeaders(false) });
+      if (handleAuthStatus(resp.status) || !resp.ok) return;
+      const d = await resp.json();
+      if (!d.ok) return;
+      const notes = Array.isArray(d.notes) ? d.notes : [];
+      const lessons = d.lessons && typeof d.lessons === "object" ? Object.entries(d.lessons) : [];
+      const hits = Array.isArray(d.hits) ? d.hits : [];
+      if (memorySummary) {
+        memorySummary.textContent = q
+          ? `Search "${q}": ${hits.length} ranked hit(s) across ${notes.length} notes and ${lessons.length} lessons.`
+          : `${notes.length} note(s) · ${lessons.length} consolidated lesson(s) — BM25 search ready.`;
+      }
+      clearEl(memoryResults);
+
+      if (q) {
+        const col = document.createElement("div");
+        const h = document.createElement("h3");
+        h.className = "control-title";
+        h.textContent = "Search results";
+        col.appendChild(h);
+        if (hits.length === 0) {
+          const p = document.createElement("p");
+          p.className = "muted-note";
+          p.textContent = "No matching notes, decisions, or lessons.";
+          col.appendChild(p);
+        } else {
+          for (const hit of hits) {
+            const row = document.createElement("div");
+            row.className = "ops-row";
+            const top = document.createElement("div");
+            top.className = "ops-row-top";
+            top.textContent = `${hit.kind} · ${hit.title} · score=${hit.score ?? 0}`;
+            const body = document.createElement("div");
+            body.className = "ops-row-title";
+            body.textContent = hit.snippet || "";
+            row.appendChild(top);
+            row.appendChild(body);
+            col.appendChild(row);
+          }
+        }
+        memoryResults.appendChild(col);
+        return;
+      }
+
+      const notesCol = document.createElement("div");
+      const nh = document.createElement("h3");
+      nh.className = "control-title";
+      nh.textContent = "Saved notes";
+      notesCol.appendChild(nh);
+      if (notes.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No notes saved yet — add one above.";
+        notesCol.appendChild(p);
+      } else {
+        for (const n of notes) {
+          const row = document.createElement("div");
+          row.className = "ops-row";
+          const top = document.createElement("div");
+          top.className = "ops-row-top";
+          const slugEl = document.createElement("span");
+          slugEl.textContent = `${n.slug}.md · ${n.size_bytes}B`;
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "btn-quiet mem-delete-btn";
+          del.textContent = "Delete";
+          del.addEventListener("click", async () => {
+            const dr = await fetch("/api/memory/delete", {
+              method: "POST",
+              headers: apiHeaders(true),
+              body: JSON.stringify({ slug: n.slug }),
+            });
+            if (dr.ok) {
+              showBanner(`Deleted memory note: ${n.slug}.md`, false);
+              loadMemory("");
+              loadObservatory();
+            }
+          });
+          top.appendChild(slugEl);
+          top.appendChild(del);
+          const title = document.createElement("div");
+          title.className = "ops-row-title";
+          title.textContent = n.snippet || n.title;
+          row.appendChild(top);
+          row.appendChild(title);
+          notesCol.appendChild(row);
+        }
+      }
+
+      const lessonsCol = document.createElement("div");
+      const lh = document.createElement("h3");
+      lh.className = "control-title";
+      lh.textContent = "Consolidated lessons";
+      lessonsCol.appendChild(lh);
+      if (lessons.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No lessons consolidated yet.";
+        lessonsCol.appendChild(p);
+      } else {
+        for (const [origin, info] of lessons) {
+          const row = document.createElement("div");
+          row.className = "ops-row";
+          const top = document.createElement("div");
+          top.className = "ops-row-top";
+          top.textContent = `${origin} · ${info.done || 0}/${info.total || 0} done (${Math.round((info.success_rate || 0) * 100)}%)`;
+          const body = document.createElement("div");
+          body.className = "ops-row-title";
+          body.textContent = info.fix || info.common_error || info.latest_summary || "—";
+          row.appendChild(top);
+          row.appendChild(body);
+          lessonsCol.appendChild(row);
+        }
+      }
+      memoryResults.appendChild(notesCol);
+      memoryResults.appendChild(lessonsCol);
+    } catch (_err) {
+      // keep UI usable
     }
   }
 
@@ -1040,8 +1323,71 @@
   machineRefreshBtn.addEventListener("click", () => {
     loadObservatory();
     loadDefense();
+    loadOps();
+    loadMemory();
   });
   if (defenseRefreshBtn) defenseRefreshBtn.addEventListener("click", loadDefense);
+  if (opsRefreshBtn) opsRefreshBtn.addEventListener("click", loadOps);
+  if (memoryRefreshBtn) memoryRefreshBtn.addEventListener("click", () => loadMemory());
+  if (memorySearchForm) {
+    memorySearchForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      loadMemory(memorySearchInput ? memorySearchInput.value : "");
+    });
+  }
+  if (memoryAddForm && memoryTopicInput && memoryContentInput) {
+    memoryAddForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const topic = memoryTopicInput.value.trim();
+      const content = memoryContentInput.value.trim();
+      if (!topic || !content) return;
+      try {
+        const resp = await fetch("/api/memory", {
+          method: "POST",
+          headers: apiHeaders(true),
+          body: JSON.stringify({ topic, content }),
+        });
+        if (handleAuthStatus(resp.status)) return;
+        const data = await resp.json();
+        if (data.ok) {
+          memoryTopicInput.value = "";
+          memoryContentInput.value = "";
+          showBanner(`Saved memory note: ${data.note.slug}.md`, false);
+          loadMemory("");
+          loadObservatory();
+        } else {
+          showBanner(`Memory save failed: ${data.error || data.error_code || resp.status}`, true);
+        }
+      } catch (_err) {
+        showBanner("Failed to save memory note.", true);
+      }
+    });
+  }
+  if (goalForm && goalInput) {
+    goalForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const title = goalInput.value.trim();
+      if (!title) return;
+      try {
+        const resp = await fetch("/api/goals", {
+          method: "POST",
+          headers: apiHeaders(true),
+          body: JSON.stringify({ title, lane: laneSelect ? laneSelect.value : "coding" }),
+        });
+        if (handleAuthStatus(resp.status)) return;
+        const data = await resp.json();
+        if (data.ok) {
+          goalInput.value = "";
+          showBanner(`Queued goal: ${title}`, false);
+          loadOps();
+        } else {
+          showBanner(`Could not queue goal: ${data.error_code || resp.status}`, true);
+        }
+      } catch (_err) {
+        showBanner("Failed to queue goal.", true);
+      }
+    });
+  }
 
   stopServerBtn.addEventListener("click", async () => {
     if (stopped) return;
@@ -1067,9 +1413,17 @@
     setStatus("Stopped", "err");
   });
 
-  if (deckShell && historyToggleBtn && window.matchMedia("(max-width: 900px)").matches) {
-    deckShell.classList.add("history-collapsed");
-    historyToggleBtn.setAttribute("aria-expanded", "false");
+  const mobileMq = window.matchMedia("(max-width: 900px)");
+  const syncMobileHistory = (mq) => {
+    if (!deckShell || !historyToggleBtn) return;
+    if (mq.matches) {
+      deckShell.classList.add("history-collapsed");
+      historyToggleBtn.setAttribute("aria-expanded", "false");
+    }
+  };
+  syncMobileHistory(mobileMq);
+  if (typeof mobileMq.addEventListener === "function") {
+    mobileMq.addEventListener("change", syncMobileHistory);
   }
 
   syncHero();

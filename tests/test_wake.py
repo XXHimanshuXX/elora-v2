@@ -197,6 +197,15 @@ class WakeListenerTests(unittest.TestCase):
         self.assertEqual(ran, ["run the voice test"])
         self.assertEqual(self.queue.list()[0]["status"], "done")
 
+    def test_wake_state_records_resolved_device(self) -> None:
+        listener, _ = self._listener([
+            {"ok": False, "heard": "", "error": "no speech recognized", "error_code": "no_speech", "device": "Headset (Noise Buds X2 Hands-Free AG Audio)"}
+        ])
+        listener.listen_once()
+        state = json.loads((self.dir / "wake.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["device"], "Headset (Noise Buds X2 Hands-Free AG Audio)")
+        self.assertFalse(state["fallback_default"])
+
     def test_daemon_run_forever_starts_and_stops_wake_thread(self) -> None:
         results = [{"ok": False, "heard": "", "error": "no speech recognized", "error_code": "no_speech"}]
         listener, _ = self._listener(results, poll_pause_s=0.05)

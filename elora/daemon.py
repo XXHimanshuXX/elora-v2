@@ -179,13 +179,18 @@ class GoalQueue:
                     return dict(g)
         return None
 
-    def complete(self, goal_id: str, summary: str = "") -> None:
+    def complete(self, goal_id: str, summary: str = "", *, judge: dict[str, Any] | None = None, plan: list[str] | None = None) -> None:
         with self._lock:
             for g in self._goals:
                 if g["id"] == goal_id and g["status"] == "running":
                     g["status"] = "done"
                     g["summary"] = str(summary)[:4000]
                     g["error"] = ""
+                    if judge is not None:
+                        g["score"] = judge.get("score")
+                        g["judge"] = judge
+                    if plan is not None:
+                        g["plan"] = plan
                     g["finished_ts"] = _now()
                     g["updated_ts"] = g["finished_ts"]
                     self._save()
@@ -331,7 +336,7 @@ class Daemon:
         status = str(result.get("status") or "")
         if status in ("done", "ok", "success"):
             summary = str(result.get("text") or result.get("summary") or "")
-            self.queue.complete(claimed["id"], summary)
+            self.queue.complete(claimed["id"], summary, judge=result.get("judge"), plan=result.get("plan"))
             outcome = "done"
         else:
             error = str(result.get("error") or result.get("blocked") or status or "executor returned no status")
@@ -402,14 +407,19 @@ def make_goal_executor(router, registry, policy, request_policy, system_prompt, 
     If ``learning_store`` is given, every outcome is recorded and lessons are injected.
     """
     from elora.loop import run_goal
+    from elora.planner import decompose_goal, judge_result
 
     def _execute(goal: dict[str, Any]) -> dict[str, Any]:
+        plan = decompose_goal(goal["title"])
         # Inject learned lessons into the system prompt (bounded, untrusted reference).
         full_prompt = system_prompt
+        if plan:
+            plan_block = "Plan:\n" + "\n".join(f"{i+1}. {s}" for i, s in enumerate(plan))
+            full_prompt = f"{full_prompt}\n\n{plan_block}".strip()
         if learning_store is not None:
             addition = learning_store.system_prompt_addition()
             if addition:
-                full_prompt = f"{system_prompt}\n\n{addition}"
+                full_prompt = f"{full_prompt}\n\n{addition}"
         groups = list(goal.get("hands") or [])
         if not groups and getattr(policy, "full_authority", False) and hasattr(registry, "all_groups"):
             # Owner full authority: goals with no explicit hands get every hand group.
@@ -424,13 +434,19 @@ def make_goal_executor(router, registry, policy, request_policy, system_prompt, 
             system_prompt=full_prompt,
             lane=goal.get("lane") or "coding",
         )
-        if out.get("status") == "done":
+        verdict = judge_result(goal["title"], out, trace=out.get("trace"))
+        if out.get("status") == "done" and verdict["passed"]:
             if learning_store is not None:
                 learning_store.record({**goal, "status": "done", "summary": str(out.get("text") or "")})
-            return {"status": "done", "text": str(out.get("text") or "")}
-        error = str(out.get("blocked") or out.get("status") or "run_goal failed")
+                learning_store.consolidate()
+            return {"status": "done", "text": str(out.get("text") or ""), "judge": verdict, "plan": plan}
+        if out.get("status") == "done" and not verdict["passed"]:
+            error = f"rubric_gate_failed ({verdict['score']}/10): {'; '.join(verdict['reasons']) or 'below threshold'}"
+        else:
+            error = str(out.get("blocked") or out.get("status") or "run_goal failed")
         if learning_store is not None:
             learning_store.record({**goal, "status": "failed", "error": error})
-        return {"status": "failed", "error": error}
+            learning_store.consolidate()
+        return {"status": "failed", "error": error, "judge": verdict, "plan": plan}
 
     return _execute

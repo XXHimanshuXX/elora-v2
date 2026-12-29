@@ -99,6 +99,7 @@ class WakeListener:
         self.last_error = ""
         self.last_goal_id = ""
         self.last_updated_ts = 0
+        self.active_device = ""
         self._fallback_default = False
 
     # ----- internals -----
@@ -130,6 +131,9 @@ class WakeListener:
             self._fallback_default = True
             self._append_log({"event": "device_fallback", "error": str(res.get("error") or "")[:300]})
             res = self._listen(timeout_s)
+        reported = str(res.get("device") or "").strip()
+        if reported:
+            self.active_device = reported
         return res
 
     def _maybe_speak(self, text: str) -> None:
@@ -157,7 +161,8 @@ class WakeListener:
             "detections": self.detections,
             "listening": listening,
             "wake_words": self.wake_words,
-            "device": self.device or "",
+            "device": self.active_device or self.device or "",
+            "fallback_default": self._fallback_default,
             "last_heard": self.last_heard,
             "last_error": self.last_error,
             "last_goal_id": self.last_goal_id,

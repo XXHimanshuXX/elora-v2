@@ -100,9 +100,11 @@ class LearningStore:
     def consolidate(self) -> dict[str, dict[str, Any]]:
         """Distill episodes into per-origin lesson blocks and persist to lessons.json."""
         eps = self.episodes()
-        # group by origin
+        # group by origin (skip legacy non-goal rows such as perception ticks)
         by_origin: dict[str, list[dict[str, Any]]] = {}
         for ep in eps:
+            if ep.get("status") not in ("done", "failed"):
+                continue
             key = ep.get("origin") or "manual"
             by_origin.setdefault(key, []).append(ep)
 

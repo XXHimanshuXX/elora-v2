@@ -545,3 +545,151 @@ def format_recall_block(hits: list[dict], max_chars: int = 4000) -> str:
 
     lines.append(footer)
     return "\n".join(lines)
+
+
+def _tokenize(text: str) -> list[str]:
+    return [t for t in re.findall(r"[a-z0-9_]+", str(text or "").lower()) if len(t) >= 2]
+
+
+def list_notes(memory_dir: Path) -> list[dict]:
+    """List markdown notes in ``memory_dir/notes`` with metadata and preview."""
+    notes_dir = Path(memory_dir) / "notes"
+    if not notes_dir.is_dir():
+        return []
+    out: list[dict] = []
+    for p in sorted(notes_dir.glob("*.md"), key=lambda x: x.stat().st_mtime, reverse=True):
+        if _is_reparse_or_symlink(p) or not p.is_file():
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+            st = p.stat()
+        except OSError:
+            continue
+        first_line = next((ln.lstrip("# ").strip() for ln in text.splitlines() if ln.strip()), p.stem)
+        out.append({
+            "slug": p.stem,
+            "title": first_line[:120] or p.stem,
+            "content": text[:8000],
+            "snippet": " ".join(text.split())[:200],
+            "size_bytes": st.st_size,
+            "updated_ts": int(st.st_mtime),
+        })
+    return out
+
+
+def save_note(memory_dir: Path, topic: str, content: str) -> dict:
+    """Create or overwrite a markdown note safely under ``memory_dir/notes``."""
+    slug = _safe_note_slug(topic)
+    body = str(content or "").strip()
+    if not body:
+        raise ValueError("Note content must not be empty")
+    if len(body) > 32768:
+        raise ValueError("Note content exceeds 32 KB limit")
+    notes_dir = Path(memory_dir) / "notes"
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    if _is_reparse_or_symlink(notes_dir):
+        raise ValueError("notes directory must not be a symlink")
+    target = notes_dir / f"{slug}.md"
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    text = body if body.startswith("#") else f"# {topic.strip()}\n\n{body}\n"
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, target)
+    st = target.stat()
+    return {
+        "slug": slug,
+        "title": topic.strip()[:120],
+        "content": text,
+        "snippet": " ".join(text.split())[:200],
+        "size_bytes": st.st_size,
+        "updated_ts": int(st.st_mtime),
+    }
+
+
+def delete_note(memory_dir: Path, slug: str) -> bool:
+    """Delete a note safely inside ``memory_dir/notes``."""
+    clean = _safe_note_slug(slug)
+    notes_dir = (Path(memory_dir) / "notes").resolve()
+    target = (notes_dir / f"{clean}.md").resolve()
+    if not _is_within_dir(target, notes_dir) or _is_reparse_or_symlink(target) or not target.is_file():
+        return False
+    target.unlink()
+    return True
+
+
+def search_vault(memory_dir: Path, query: str, *, limit: int = 15) -> list[dict]:
+    """Rank notes, decisions, and consolidated lessons using BM25-style token scoring."""
+    import math
+
+    mem = Path(memory_dir)
+    docs: list[dict] = []
+    for n in list_notes(mem):
+        docs.append({
+            "kind": "note",
+            "id": n["slug"],
+            "title": n["title"],
+            "text": n["content"],
+            "snippet": n["snippet"],
+            "updated_ts": n["updated_ts"],
+        })
+    dec_path = mem / "decisions.md"
+    if dec_path.is_file() and not _is_reparse_or_symlink(dec_path):
+        for i, ln in enumerate(dec_path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if ln.strip():
+                docs.append({
+                    "kind": "decision",
+                    "id": f"decision-{i}",
+                    "title": f"Decision #{i}",
+                    "text": ln,
+                    "snippet": ln.strip()[:200],
+                    "updated_ts": int(dec_path.stat().st_mtime),
+                })
+    lessons_path = mem / "lessons.json"
+    if lessons_path.is_file():
+        try:
+            lessons = (json.loads(lessons_path.read_text(encoding="utf-8")) or {}).get("lessons") or {}
+        except (OSError, json.JSONDecodeError):
+            lessons = {}
+        for origin, info in lessons.items():
+            blob = f"{origin} {info.get('common_error', '')} {info.get('fix', '')} {info.get('latest_summary', '')}"
+            docs.append({
+                "kind": "lesson",
+                "id": origin,
+                "title": f"Lesson: {origin}",
+                "text": blob,
+                "snippet": blob.strip()[:200],
+                "updated_ts": int(info.get("updated_ts") or 0),
+            })
+
+    q_tokens = _tokenize(query)
+    if not q_tokens:
+        return sorted(docs, key=lambda d: -d["updated_ts"])[:limit]
+    if not docs:
+        return []
+
+    tokenized = [_tokenize(f"{d['title']} {d['text']}") for d in docs]
+    avg_dl = sum(len(t) for t in tokenized) / max(1, len(tokenized))
+    df: dict[str, int] = {}
+    for toks in tokenized:
+        for t in set(toks):
+            df[t] = df.get(t, 0) + 1
+    n_docs = len(docs)
+    k1, b = 1.5, 0.75
+    scored: list[tuple[float, dict]] = []
+    for d, toks in zip(docs, tokenized):
+        if not toks:
+            continue
+        tf_map: dict[str, int] = {}
+        for t in toks:
+            tf_map[t] = tf_map.get(t, 0) + 1
+        dl = len(toks)
+        score = 0.0
+        for qt in q_tokens:
+            tf = tf_map.get(qt, 0)
+            if tf == 0:
+                continue
+            idf = math.log(1.0 + (n_docs - df.get(qt, 0) + 0.5) / (df.get(qt, 0) + 0.5))
+            score += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / max(1.0, avg_dl)))
+        if score > 0.0:
+            scored.append((round(score, 3), {**d, "score": round(score, 3)}))
+    scored.sort(key=lambda item: (-item[0], -item[1]["updated_ts"]))
+    return [item[1] for item in scored[:limit]]
