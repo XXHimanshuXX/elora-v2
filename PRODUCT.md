@@ -20,7 +20,7 @@ A zero-dependency Python 3.12 stdlib orchestrator. Verified free gateways sit be
 
 ## Operating Context
 
-Runs locally on Windows (`elora.py serve`, loopback `127.0.0.1:8765`). Four views in one page: Deck (chat, lanes, model pin, saved chats, route trace, reply speech toggle, input microphone picker, one-shot Listen button), Eyes & Hands (screen capture and click-to-act, app launch, typing and keys, open windows), Brain (live route matrix), Machine (read-only observatory: anatomy, resources, Defender/firewall posture, processes, listening ports, shield audit findings). The only spend is optional cloud API usage under the user's own configured keys.
+Runs locally on Windows (`elora.py serve`, loopback `127.0.0.1:8765`). Six views in one page: Deck (streaming chat, lanes, model pin, saved chats, route trace, reply speech toggle, input microphone picker, one-shot Listen button), Eyes & Hands (screen capture, click-to-act, UI Automation element inspector & Invoke/Click controls, app launch, typing and keys, open windows), Brain (live route matrix, cooldowns, API key presence), Shipyard (approvals inbox, builds & deployments, self-extension candidates), Timeline (unified event feed, schedules, connectors, backups), and Machine (observatory, anatomy, resources, Defender/firewall posture, processes, listening ports, shield audit, ops/goals, Memory Vault, voice & audio diagnostics). The only spend is optional cloud API usage under the user's own configured keys.
 
 ## Capabilities and Constraints
 
@@ -32,7 +32,7 @@ Runs locally on Windows (`elora.py serve`, loopback `127.0.0.1:8765`). Four view
 - Observatory data comes from `/api/observatory`; a failed PowerShell probe leaves process/port tables empty and is reported as `probe_error`.
 - Strict CSP: external CSS/JS only, no inline scripts, styles, event handlers or data URIs. `app.js` must not use `innerHTML`.
 - The web page is plain HTML/CSS/JS served from `ui/`. No build step.
-- Deliberately not present yet: multi-user accounts, hosted deployment, mobile app, arbitrary shell, browser automation. Open decision: none recorded for a visual direction beyond the approved redesign.
+- Deliberately not present yet: multi-user accounts, hosted deployment, mobile app, browser DOM automation. Open decision: none recorded for a visual direction beyond the approved redesign.
 
 ## Brand Commitments
 

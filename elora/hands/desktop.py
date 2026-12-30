@@ -1,4 +1,17 @@
-"""Zero-dependency Windows desktop hands & eyes (PowerShell/.NET, explicit user gate)."""
+"""Zero-dependency Windows desktop hands & eyes (PowerShell/.NET + Win32 ctypes).
+
+Security & safety contract:
+- Every mutating call and ``ui_tree`` inspection appends a compact record to
+  ``state/actions.jsonl`` (override with ``ELORA_ACTION_LOG``). Never logs typed
+  text contents or unbounded UI text.
+- ``abort_on_user_move`` is enforced at tool/HTTP boundaries (not LLM-controllable).
+- ``GetLastInputInfo`` reports *system* input (both physical hardware and injected
+  synthetic events). ELORA tracks its own synthetic-input timestamps so it ignores
+  its own recent clicks/keystrokes while still yielding to external activity.
+- ``click_element`` prefers UI Automation patterns (Invoke/Toggle/SelectionItem)
+  and verifies foreground + ``WindowFromPoint`` ownership before any coordinate
+  click so it never clicks an occluded or wrong window.
+"""
 
 from __future__ import annotations
 
@@ -6,14 +19,31 @@ import base64
 import ctypes
 import json
 import math
+import os
+import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
 _CREATE_NO_WINDOW = 0x08000000
 _DEFAULT_OVERRIDE_THRESHOLD_PX = 25
+_SYNTHETIC_GRACE_MS = 350
+_MAX_FIELD_CHARS = 160
+_MAX_ID_CHARS = 80
+_MAX_SCAN_ELEMENTS = 800
+_MAX_ELEMENTS_CAP = 200
+_GA_ROOT = 2
+_SM_XVIRTUALSCREEN = 76
+_SM_YVIRTUALSCREEN = 77
+_SM_CXVIRTUALSCREEN = 78
+_SM_CYVIRTUALSCREEN = 79
+_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+
+_CLIXML_TAG_RE = re.compile(r"<[^>]+>")
+_NON_WORD_RE = re.compile(r"[^a-z0-9_]+")
 _INTERACTIVE_CONTROL_TYPES = frozenset(
     {
         "button",
@@ -32,88 +62,6 @@ _INTERACTIVE_CONTROL_TYPES = frozenset(
         "spinner",
     }
 )
-
-
-class _POINT(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-
-
-class _LASTINPUTINFO(ctypes.Structure):
-    _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
-
-
-def get_cursor_pos() -> dict[str, Any]:
-    """Return current screen cursor position (Win32 GetCursorPos)."""
-    if sys.platform != "win32":
-        return {"ok": False, "error_code": "windows_only"}
-    try:
-        pt = _POINT()
-        if not ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
-            return {"ok": False, "error_code": "cursor_query_failed"}
-        return {"ok": True, "x": int(pt.x), "y": int(pt.y)}
-    except Exception as exc:
-        return {"ok": False, "error_code": type(exc).__name__}
-
-
-def get_last_input_age_ms() -> dict[str, Any]:
-    """Return milliseconds elapsed since the last physical keyboard/mouse input."""
-    if sys.platform != "win32":
-        return {"ok": False, "error_code": "windows_only"}
-    try:
-        lii = _LASTINPUTINFO()
-        lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
-        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
-            return {"ok": False, "error_code": "last_input_failed"}
-        tick = int(ctypes.windll.kernel32.GetTickCount64()) & 0xFFFFFFFF
-        last = int(lii.dwTime) & 0xFFFFFFFF
-        age_ms = (tick - last) & 0xFFFFFFFF
-        return {"ok": True, "age_ms": int(age_ms), "last_tick": last}
-    except Exception as exc:
-        return {"ok": False, "error_code": type(exc).__name__}
-
-
-def check_user_override(
-    start_pos: tuple[int, int] | None = None,
-    *,
-    threshold_px: int = _DEFAULT_OVERRIDE_THRESHOLD_PX,
-    min_idle_ms: int | None = None,
-    cursor_fn=None,
-    last_input_fn=None,
-) -> dict[str, Any]:
-    """Detect whether the user physically moved the mouse or just interacted.
-
-    Injectable ``cursor_fn`` and ``last_input_fn`` keep override detection
-    unit-testable without moving the real cursor.
-    """
-    cur = (cursor_fn or get_cursor_pos)()
-    age = (last_input_fn or get_last_input_age_ms)()
-    if start_pos is not None and cur.get("ok"):
-        dx = int(cur["x"]) - int(start_pos[0])
-        dy = int(cur["y"]) - int(start_pos[1])
-        dist = math.hypot(dx, dy)
-        if dist > max(1, int(threshold_px)):
-            return {
-                "override": True,
-                "reason": "cursor_moved",
-                "distance_px": round(dist, 1),
-                "dx": dx,
-                "dy": dy,
-                "cursor": {"x": int(cur["x"]), "y": int(cur["y"])},
-                "age_ms": age.get("age_ms") if age.get("ok") else None,
-            }
-    if min_idle_ms is not None and age.get("ok"):
-        if int(age["age_ms"]) < max(0, int(min_idle_ms)):
-            return {
-                "override": True,
-                "reason": "recent_input",
-                "age_ms": int(age["age_ms"]),
-                "cursor": {"x": int(cur["x"]), "y": int(cur["y"])} if cur.get("ok") else None,
-            }
-    return {
-        "override": False,
-        "cursor": {"x": int(cur["x"]), "y": int(cur["y"])} if cur.get("ok") else None,
-        "age_ms": age.get("age_ms") if age.get("ok") else None,
-    }
 _ALLOWED_SHORTCUT_APPS: dict[str, str] = {
     "notepad": "notepad.exe",
     "calc": "calc.exe",
@@ -128,17 +76,386 @@ _ALLOWED_SHORTCUT_APPS: dict[str, str] = {
     "edge": "msedge.exe",
     "steam": "steam://open/main",
 }
+_CONTROL_TYPE_MAP: dict[str, str] = {
+    "button": "Button",
+    "calendar": "Calendar",
+    "checkbox": "CheckBox",
+    "combobox": "ComboBox",
+    "custom": "Custom",
+    "datagrid": "DataGrid",
+    "dataitem": "DataItem",
+    "document": "Document",
+    "edit": "Edit",
+    "group": "Group",
+    "header": "Header",
+    "headeritem": "HeaderItem",
+    "hyperlink": "Hyperlink",
+    "image": "Image",
+    "list": "List",
+    "listitem": "ListItem",
+    "menu": "Menu",
+    "menubar": "MenuBar",
+    "menuitem": "MenuItem",
+    "pane": "Pane",
+    "progressbar": "ProgressBar",
+    "radiobutton": "RadioButton",
+    "scrollbar": "ScrollBar",
+    "separator": "Separator",
+    "slider": "Slider",
+    "spinner": "Spinner",
+    "splitbutton": "SplitButton",
+    "statusbar": "StatusBar",
+    "tab": "Tab",
+    "tabitem": "TabItem",
+    "table": "Table",
+    "text": "Text",
+    "thumb": "Thumb",
+    "titlebar": "TitleBar",
+    "toolbar": "ToolBar",
+    "tooltip": "ToolTip",
+    "tree": "Tree",
+    "treeitem": "TreeItem",
+    "window": "Window",
+}
+
+_SYNTHETIC_LOCK = threading.Lock()
+_LAST_SYNTHETIC_TICK_MS: int | None = None
+_WIN32_INITIALIZED = False
+_WIN32_LOCK = threading.Lock()
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+
+
+# ---------------------------------------------------------------------------
+# Shared validation & audit helpers
+# ---------------------------------------------------------------------------
+
+
+def strict_int(value: Any) -> int | None:
+    """Accept real ints only (rejects bool and float)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def strict_bool(value: Any, default: bool = False) -> bool:
+    """Accept real bools (or strict 'true'/'false' strings); never bool('false')."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes"):
+            return True
+        if low in ("false", "0", "no", ""):
+            return False
+    return default
+
+
+def clamp_max_elements(value: Any, default: int = 60) -> int:
+    parsed = strict_int(value)
+    if parsed is None:
+        return default
+    return max(1, min(_MAX_ELEMENTS_CAP, parsed))
+
+
+def _truncate(text: Any, limit: int) -> str:
+    s = str(text or "").strip()
+    if len(s) <= limit:
+        return s
+    return s[: max(0, limit - 1)] + "\u2026"
+
+
+def _audit_path() -> Path:
+    override = os.environ.get("ELORA_ACTION_LOG", "").strip()
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parents[2] / "state" / "actions.jsonl"
+
+
+def _audit(capability: str, ok: bool, **fields: Any) -> None:
+    record: dict[str, Any] = {"ts": int(time.time()), "capability": capability, "ok": bool(ok)}
+    for k, v in fields.items():
+        if v is None:
+            continue
+        if isinstance(v, str):
+            record[k] = _truncate(v, 200)
+        else:
+            record[k] = v
+    try:
+        path = _audit_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=True) + "\n")
+    except OSError:
+        pass
+
+
+def _sanitize_ps_error(rc: int, err: str) -> tuple[str, str]:
+    """Map PowerShell stderr/CLIXML to a short snake_case error_code + safe detail."""
+    if rc == 124 or err == "timeout":
+        return "uia_timeout", "PowerShell UI Automation timed out"
+    if err == "windows_only":
+        return "windows_only", "Windows only"
+    cleaned = _CLIXML_TAG_RE.sub(" ", str(err or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if "WildcardPattern" in cleaned:
+        return "invalid_pattern", _truncate(cleaned, 180)
+    if "Access is denied" in cleaned or "UnauthorizedAccess" in cleaned:
+        return "access_denied", _truncate(cleaned, 180)
+    return "uia_failed", _truncate(cleaned, 180) if cleaned else f"exit_{rc}"
+
+
+def _mark_synthetic_input(tick_ms: int | None = None) -> None:
+    global _LAST_SYNTHETIC_TICK_MS
+    now = int(tick_ms) if tick_ms is not None else int(time.monotonic() * 1000)
+    with _SYNTHETIC_LOCK:
+        _LAST_SYNTHETIC_TICK_MS = now
+
+
+def _is_within_synthetic_grace(grace_ms: int = _SYNTHETIC_GRACE_MS) -> bool:
+    with _SYNTHETIC_LOCK:
+        last = _LAST_SYNTHETIC_TICK_MS
+    if last is None:
+        return False
+    elapsed = int(time.monotonic() * 1000) - last
+    return 0 <= elapsed <= max(0, grace_ms)
+
+
+def _init_win32() -> tuple[Any, Any] | tuple[None, None]:
+    """Configure explicit ctypes argtypes/restype and best-effort DPI awareness."""
+    global _WIN32_INITIALIZED
+    if sys.platform != "win32":
+        return None, None
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    with _WIN32_LOCK:
+        if not _WIN32_INITIALIZED:
+            user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
+            user32.GetCursorPos.restype = ctypes.c_int
+
+            user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+            user32.SetCursorPos.restype = ctypes.c_int
+
+            user32.mouse_event.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_size_t]
+            user32.mouse_event.restype = None
+
+            user32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
+            user32.GetLastInputInfo.restype = ctypes.c_int
+
+            user32.GetForegroundWindow.argtypes = []
+            user32.GetForegroundWindow.restype = ctypes.c_void_p
+
+            user32.WindowFromPoint.argtypes = [_POINT]
+            user32.WindowFromPoint.restype = ctypes.c_void_p
+
+            user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            user32.GetAncestor.restype = ctypes.c_void_p
+
+            user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
+            user32.GetWindowThreadProcessId.restype = ctypes.c_uint
+
+            user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+            user32.GetSystemMetrics.restype = ctypes.c_int
+
+            kernel32.GetTickCount64.argtypes = []
+            kernel32.GetTickCount64.restype = ctypes.c_uint64
+
+            # Best-effort per-monitor DPI awareness v2 (safe if already set by host).
+            try:
+                user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+                user32.SetProcessDpiAwarenessContext.restype = ctypes.c_int
+                user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+            except (AttributeError, OSError):
+                pass
+            _WIN32_INITIALIZED = True
+    return user32, kernel32
+
+
+def virtual_screen_bounds() -> tuple[int, int, int, int]:
+    """Return (left, top, right, bottom) across all attached monitors."""
+    user32, _ = _init_win32()
+    if user32 is None:
+        return (0, 0, 10000, 10000)
+    left = int(user32.GetSystemMetrics(_SM_XVIRTUALSCREEN))
+    top = int(user32.GetSystemMetrics(_SM_YVIRTUALSCREEN))
+    width = int(user32.GetSystemMetrics(_SM_CXVIRTUALSCREEN))
+    height = int(user32.GetSystemMetrics(_SM_CYVIRTUALSCREEN))
+    if width <= 0 or height <= 0:
+        return (-10000, -10000, 10000, 10000)
+    return (left, top, left + width, top + height)
+
+
+def _coords_in_bounds(x: int, y: int, bounds: tuple[int, int, int, int] | None = None) -> bool:
+    left, top, right, bottom = bounds or virtual_screen_bounds()
+    return left <= x < right and top <= y < bottom
+
+
+def verify_point_owner(x: int, y: int, expected_hwnd: int | str | None, *, expected_pid: int | None = None) -> dict[str, Any]:
+    """Verify the top-level window actually visible at ``(x, y)`` matches target."""
+    user32, _ = _init_win32()
+    if user32 is None:
+        return {"ok": False, "error_code": "windows_only"}
+    pt = _POINT(int(x), int(y))
+    hit = user32.WindowFromPoint(pt)
+    if not hit:
+        return {"ok": False, "error_code": "no_window_at_point"}
+    root_hwnd = user32.GetAncestor(hit, _GA_ROOT) or hit
+    owner_pid = ctypes.c_uint(0)
+    user32.GetWindowThreadProcessId(root_hwnd, ctypes.byref(owner_pid))
+    actual_hwnd = int(root_hwnd)
+    actual_pid = int(owner_pid.value)
+
+    if expected_hwnd is not None and str(expected_hwnd).strip():
+        try:
+            want_hwnd = int(str(expected_hwnd).strip())
+        except ValueError:
+            want_hwnd = 0
+        if want_hwnd and actual_hwnd != want_hwnd:
+            if expected_pid is None or actual_pid != int(expected_pid):
+                return {
+                    "ok": False,
+                    "error_code": "target_occluded",
+                    "expected_hwnd": str(want_hwnd),
+                    "actual_hwnd": str(actual_hwnd),
+                    "actual_pid": actual_pid,
+                }
+    elif expected_pid is not None and actual_pid != int(expected_pid):
+        return {
+            "ok": False,
+            "error_code": "target_occluded",
+            "expected_pid": int(expected_pid),
+            "actual_pid": actual_pid,
+        }
+    return {"ok": True, "hwnd": str(actual_hwnd), "pid": actual_pid}
+
+
+# ---------------------------------------------------------------------------
+# Cursor & system input override helpers
+# ---------------------------------------------------------------------------
+
+
+def get_cursor_pos() -> dict[str, Any]:
+    """Return current screen cursor position (Win32 GetCursorPos)."""
+    user32, _ = _init_win32()
+    if user32 is None:
+        return {"ok": False, "error_code": "windows_only"}
+    try:
+        pt = _POINT()
+        if not user32.GetCursorPos(ctypes.byref(pt)):
+            return {"ok": False, "error_code": "cursor_query_failed"}
+        return {"ok": True, "x": int(pt.x), "y": int(pt.y)}
+    except Exception as exc:
+        return {"ok": False, "error_code": type(exc).__name__}
+
+
+def get_last_input_age_ms() -> dict[str, Any]:
+    """Return milliseconds elapsed since the last *system* keyboard/mouse input.
+
+    Note: Win32 ``GetLastInputInfo`` includes both physical hardware input and
+    injected synthetic events (``mouse_event`` / ``SendKeys``). Callers must
+    account for ELORA's own synthetic-input grace window before treating a small
+    ``age_ms`` as user takeover.
+    """
+    user32, kernel32 = _init_win32()
+    if user32 is None or kernel32 is None:
+        return {"ok": False, "error_code": "windows_only"}
+    try:
+        lii = _LASTINPUTINFO()
+        lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+        if not user32.GetLastInputInfo(ctypes.byref(lii)):
+            return {"ok": False, "error_code": "last_input_failed"}
+        tick = int(kernel32.GetTickCount64()) & 0xFFFFFFFF
+        last = int(lii.dwTime) & 0xFFFFFFFF
+        age_ms = (tick - last) & 0xFFFFFFFF
+        return {"ok": True, "age_ms": int(age_ms), "last_tick": last}
+    except Exception as exc:
+        return {"ok": False, "error_code": type(exc).__name__}
+
+
+def check_user_override(
+    start_pos: tuple[int, int] | None = None,
+    *,
+    threshold_px: int = _DEFAULT_OVERRIDE_THRESHOLD_PX,
+    min_idle_ms: int | None = None,
+    cursor_fn=None,
+    last_input_fn=None,
+    synthetic_grace_fn=None,
+) -> dict[str, Any]:
+    """Detect cursor displacement or recent non-synthetic system input.
+
+    Fails closed (``override=True, reason="cursor_query_failed"``) when cursor
+    checking is requested and ``GetCursorPos`` fails. Only queries
+    ``GetLastInputInfo`` when ``min_idle_ms`` is explicitly requested.
+    """
+    cur: dict[str, Any] = {"ok": False}
+    if start_pos is not None:
+        cur = (cursor_fn or get_cursor_pos)()
+        if not cur.get("ok"):
+            return {
+                "override": True,
+                "reason": "cursor_query_failed",
+                "cursor": None,
+                "age_ms": None,
+            }
+        dx = int(cur["x"]) - int(start_pos[0])
+        dy = int(cur["y"]) - int(start_pos[1])
+        dist = math.hypot(dx, dy)
+        if dist > max(1, int(threshold_px)):
+            return {
+                "override": True,
+                "reason": "cursor_moved",
+                "distance_px": round(dist, 1),
+                "dx": dx,
+                "dy": dy,
+                "cursor": {"x": int(cur["x"]), "y": int(cur["y"])},
+                "age_ms": None,
+            }
+
+    age_val: int | None = None
+    if min_idle_ms is not None:
+        in_grace = (synthetic_grace_fn or _is_within_synthetic_grace)()
+        if not in_grace:
+            age = (last_input_fn or get_last_input_age_ms)()
+            if age.get("ok"):
+                age_val = int(age["age_ms"])
+                if age_val < max(0, int(min_idle_ms)):
+                    return {
+                        "override": True,
+                        "reason": "recent_input",
+                        "age_ms": age_val,
+                        "cursor": {"x": int(cur["x"]), "y": int(cur["y"])} if cur.get("ok") else None,
+                    }
+
+    return {
+        "override": False,
+        "cursor": {"x": int(cur["x"]), "y": int(cur["y"])} if cur.get("ok") else None,
+        "age_ms": age_val,
+    }
+
+
+# ---------------------------------------------------------------------------
+# PowerShell runner & window discovery / capture
+# ---------------------------------------------------------------------------
 
 
 def _run_ps(script: str, timeout_s: float = 8.0) -> tuple[int, str, str]:
     if sys.platform != "win32":
         return 1, "", "windows_only"
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    preamble = "$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8;\n"
+    encoded = base64.b64encode((preamble + script).encode("utf-16-le")).decode("ascii")
     try:
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
             creationflags=_CREATE_NO_WINDOW,
         )
@@ -154,10 +471,10 @@ def list_windows() -> list[dict[str, Any]]:
     script = r"""
 $items = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } |
   Sort-Object ProcessName | Select-Object -First 40 | ForEach-Object {
-    [pscustomobject]@{
-      pid = $_.Id
-      process = $_.ProcessName
-      title = $_.MainWindowTitle
+    @{
+      pid = [int]$_.Id
+      process = [string]$_.ProcessName
+      title = [string]$_.MainWindowTitle
       hwnd = [string]$_.MainWindowHandle
     }
   }
@@ -183,12 +500,10 @@ def capture_screen(out_path: Path) -> dict[str, Any]:
     if out_path.drive and out_path.drive.upper() == "C:":
         return {"ok": False, "error_code": "forbidden_c_drive"}
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    # Use a single-quoted PowerShell literal with doubled single quotes.
     ps_path = str(out_path).replace("'", "''")
     script = rf"""
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-$bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
 $primary = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $bmp = New-Object System.Drawing.Bitmap $primary.Width, $primary.Height
 $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -196,11 +511,11 @@ $g.CopyFromScreen($primary.Location, [System.Drawing.Point]::Empty, $primary.Siz
 $bmp.Save('{ps_path}', [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose()
 $bmp.Dispose()
-[pscustomobject]@{{
-  width = $primary.Width
-  height = $primary.Height
-  left = $primary.Left
-  top = $primary.Top
+@{{
+  width = [int]$primary.Width
+  height = [int]$primary.Height
+  left = [int]$primary.Left
+  top = [int]$primary.Top
 }} | ConvertTo-Json -Compress
 """
     rc, out, _ = _run_ps(script, timeout_s=8.0)
@@ -234,20 +549,20 @@ def open_app(target: str) -> dict[str, Any]:
     key = raw.lower()
     if key in _ALLOWED_SHORTCUT_APPS:
         exe = _ALLOWED_SHORTCUT_APPS[key]
+    elif key.startswith("steam://"):
+        exe = raw
     else:
-        # Allow explicit .exe or .lnk or steam:// URI only.
-        if key.startswith("steam://"):
-            exe = raw
-        else:
-            p = Path(raw)
-            if p.suffix.lower() not in (".exe", ".lnk") or not p.is_file():
-                return {"ok": False, "error_code": "app_not_found"}
-            exe = str(p.resolve())
+        p = Path(raw)
+        if p.suffix.lower() not in (".exe", ".lnk") or not p.is_file():
+            return {"ok": False, "error_code": "app_not_found"}
+        exe = str(p.resolve())
 
     ps_exe = exe.replace("'", "''")
     script = f"Start-Process -FilePath '{ps_exe}'; 'OK'"
     rc, _, _ = _run_ps(script, timeout_s=6.0)
-    if rc != 0:
+    ok = rc == 0
+    _audit("desktop.open_app", ok, target=raw, error_code=None if ok else "launch_failed")
+    if not ok:
         return {"ok": False, "error_code": "launch_failed"}
     return {"ok": True, "launched": raw}
 
@@ -263,42 +578,62 @@ def open_url(url: str) -> dict[str, Any]:
     ps_url = raw.replace("'", "''")
     script = f"Start-Process '{ps_url}'; 'OK'"
     rc, _, _ = _run_ps(script, timeout_s=6.0)
-    if rc != 0:
+    ok = rc == 0
+    _audit("desktop.open_url", ok, url=raw, error_code=None if ok else "open_failed")
+    if not ok:
         return {"ok": False, "error_code": "open_failed"}
     return {"ok": True, "opened": raw}
 
 
+def _ps_title_match_expr(title_contains: str) -> str:
+    """Safe literal case-insensitive substring expression (no wildcard injection)."""
+    escaped = title_contains.strip().replace("'", "''")
+    return f"($_.MainWindowTitle.IndexOf('{escaped}', [System.StringComparison]::OrdinalIgnoreCase) -ge 0)"
+
+
 def focus_window(pid: int | None = None, title_contains: str | None = None) -> dict[str, Any]:
-    """Bring an open desktop window to the foreground by PID or title substring."""
+    """Bring an open desktop window to the foreground by PID or literal title substring."""
     if sys.platform != "win32":
         return {"ok": False, "error_code": "windows_only"}
     if pid is None and not (title_contains and title_contains.strip()):
         return {"ok": False, "error_code": "missing_target"}
 
-    cond = (
-        f"$_.Id -eq {int(pid)}"
-        if pid is not None
-        else f"$_.MainWindowTitle -like '*{title_contains.strip().replace(chr(39), chr(39)*2)}*'"
-    )
+    if pid is not None:
+        p_int = strict_int(pid)
+        if p_int is None or p_int <= 0:
+            return {"ok": False, "error_code": "invalid_pid"}
+        cond = f"$_.Id -eq {p_int}"
+    else:
+        cond = _ps_title_match_expr(title_contains or "")
+
     script = rf"""
 $p = Get-Process | Where-Object {{ $_.MainWindowHandle -ne 0 -and ({cond}) }} | Select-Object -First 1
 if (-not $p) {{ 'NOT_FOUND'; exit 2 }}
-Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);' -Name Win32Focus -Namespace Elora
+Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);' -Name Win32Focus -Namespace Elora -ErrorAction SilentlyContinue
 [Elora.Win32Focus]::ShowWindowAsync($p.MainWindowHandle, 9) | Out-Null
 [Elora.Win32Focus]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
-[pscustomobject]@{{ pid = $p.Id; process = $p.ProcessName; title = $p.MainWindowTitle }} | ConvertTo-Json -Compress
+@{{ pid = [int]$p.Id; process = [string]$p.ProcessName; title = [string]$p.MainWindowTitle; hwnd = [string]$p.MainWindowHandle }} | ConvertTo-Json -Compress
 """
-    rc, out, _ = _run_ps(script, timeout_s=6.0)
+    rc, out, err = _run_ps(script, timeout_s=6.0)
     if rc == 2 or out == "NOT_FOUND":
+        _audit("desktop.focus", False, pid=pid, title=title_contains, error_code="window_not_found")
         return {"ok": False, "error_code": "window_not_found"}
     if rc != 0:
-        return {"ok": False, "error_code": "focus_failed"}
+        code, detail = _sanitize_ps_error(rc, err)
+        _audit("desktop.focus", False, pid=pid, title=title_contains, error_code=code)
+        return {"ok": False, "error_code": code, "detail": detail}
     info: dict[str, Any] = {}
     try:
         info = json.loads(out)
     except json.JSONDecodeError:
         pass
+    _audit("desktop.focus", True, pid=info.get("pid"), title=info.get("title"))
     return {"ok": True, "window": info}
+
+
+# ---------------------------------------------------------------------------
+# Coordinate click, typing, keys (with override guards + audit trail)
+# ---------------------------------------------------------------------------
 
 
 def click_screen(
@@ -311,315 +646,99 @@ def click_screen(
     expected_cursor: tuple[int, int] | None = None,
     threshold_px: int = _DEFAULT_OVERRIDE_THRESHOLD_PX,
     cursor_fn=None,
+    bounds: tuple[int, int, int, int] | None = None,
+    _audit_enabled: bool = True,
 ) -> dict[str, Any]:
-    """Move cursor to exact screen coordinates and perform a mouse click.
+    """Move cursor to virtual-desktop coordinates and click.
 
-    Yields immediately with ``error_code: "user_override"`` if the user moves
-    the physical mouse away from ``expected_cursor`` (before moving) or away
-    from the target ``(x, y)`` (just before clicking or between double-clicks).
+    - Supports negative coordinates on multi-monitor layouts.
+    - Rejects bool/float coordinates strictly.
+    - Checks ``expected_cursor`` before moving and checks cursor position after
+      ``SetCursorPos`` (and between double-clicks), failing closed on query error.
+    - Verifies ``SetCursorPos`` succeeded so UIPI blocks report
+      ``cursor_move_failed`` instead of a false ``user_override``.
+    - Wraps mouse down/up in ``try/finally`` so buttons never stick down.
     """
     if sys.platform != "win32":
         return {"ok": False, "error_code": "windows_only"}
-    xi, yi = int(x), int(y)
-    if xi < 0 or yi < 0 or xi > 10000 or yi > 10000:
+    xi = strict_int(x)
+    yi = strict_int(y)
+    if xi is None or yi is None:
+        return {"ok": False, "error_code": "invalid_coordinates"}
+    if not _coords_in_bounds(xi, yi, bounds=bounds):
         return {"ok": False, "error_code": "invalid_coordinates"}
     if button not in ("left", "right"):
         return {"ok": False, "error_code": "invalid_button"}
+
+    user32, _ = _init_win32()
+    if user32 is None:
+        return {"ok": False, "error_code": "windows_only"}
+
     if abort_on_user_move and expected_cursor is not None:
         ovr = check_user_override(expected_cursor, threshold_px=threshold_px, cursor_fn=cursor_fn)
         if ovr.get("override"):
+            if _audit_enabled:
+                _audit("desktop.click", False, x=xi, y=yi, button=button, error_code="user_override")
             return {"ok": False, "error_code": "user_override", **ovr}
+
     try:
-        user32 = ctypes.windll.user32
-        user32.SetCursorPos(xi, yi)
+        if not user32.SetCursorPos(xi, yi):
+            if _audit_enabled:
+                _audit("desktop.click", False, x=xi, y=yi, button=button, error_code="cursor_move_failed")
+            return {"ok": False, "error_code": "cursor_move_failed"}
+        _mark_synthetic_input()
+
         down_flag, up_flag = (0x0002, 0x0004) if button == "left" else (0x0008, 0x0010)
         clicks = 2 if double else 1
         for i in range(clicks):
             if abort_on_user_move:
                 ovr = check_user_override((xi, yi), threshold_px=threshold_px, cursor_fn=cursor_fn)
                 if ovr.get("override"):
+                    if _audit_enabled:
+                        _audit("desktop.click", False, x=xi, y=yi, button=button, error_code="user_override", clicks_completed=i)
                     return {"ok": False, "error_code": "user_override", "clicks_completed": i, **ovr}
-            user32.mouse_event(down_flag, xi, yi, 0, 0)
-            time.sleep(0.03)
-            user32.mouse_event(up_flag, xi, yi, 0, 0)
+            button_is_down = False
+            try:
+                user32.mouse_event(down_flag, 0, 0, 0, 0)
+                button_is_down = True
+                _mark_synthetic_input()
+                time.sleep(0.03)
+            finally:
+                if button_is_down:
+                    user32.mouse_event(up_flag, 0, 0, 0, 0)
+                    _mark_synthetic_input()
             if double and i == 0:
                 time.sleep(0.06)
+
+        if _audit_enabled:
+            _audit("desktop.click", True, x=xi, y=yi, button=button, double=bool(double))
         return {"ok": True, "x": xi, "y": yi, "button": button, "double": bool(double)}
     except Exception as exc:
-        return {"ok": False, "error_code": type(exc).__name__}
+        err = type(exc).__name__
+        if _audit_enabled:
+            _audit("desktop.click", False, x=xi, y=yi, button=button, error_code=err)
+        return {"ok": False, "error_code": err}
 
 
-def _normalize_control_type(raw: str) -> str:
-    val = str(raw or "").strip()
-    if val.startswith("ControlType."):
-        val = val.split(".", 1)[1]
-    return val
-
-
-def parse_ui_tree_json(raw: str) -> dict[str, Any]:
-    """Parse UI Automation PowerShell JSON output into a normalized structure."""
-    text = str(raw or "").strip()
-    if not text:
-        return {"ok": False, "error_code": "empty_uia_output", "elements": []}
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        return {"ok": False, "error_code": "invalid_uia_json", "elements": []}
-    if not isinstance(data, dict):
-        return {"ok": False, "error_code": "invalid_uia_payload", "elements": []}
-    if data.get("error"):
-        return {"ok": False, "error_code": str(data["error"]), "elements": []}
-    raw_items = data.get("elements") or []
-    if isinstance(raw_items, dict):
-        raw_items = [raw_items]
-    elements: list[dict[str, Any]] = []
-    for item in raw_items:
-        if not isinstance(item, dict):
-            continue
-        rect = item.get("rect") if isinstance(item.get("rect"), dict) else {}
-        try:
-            left = int(round(float(rect.get("left", 0))))
-            top = int(round(float(rect.get("top", 0))))
-            right = int(round(float(rect.get("right", 0))))
-            bottom = int(round(float(rect.get("bottom", 0))))
-        except (TypeError, ValueError):
-            continue
-        if right <= left or bottom <= top:
-            continue
-        elements.append(
-            {
-                "name": str(item.get("name") or "").strip(),
-                "control_type": _normalize_control_type(str(item.get("control_type") or "")),
-                "automation_id": str(item.get("automation_id") or "").strip(),
-                "enabled": bool(item.get("enabled", True)),
-                "rect": {
-                    "left": left,
-                    "top": top,
-                    "right": right,
-                    "bottom": bottom,
-                    "cx": (left + right) // 2,
-                    "cy": (top + bottom) // 2,
-                },
-            }
-        )
-    window = data.get("window") if isinstance(data.get("window"), dict) else {}
-    return {
-        "ok": True,
-        "window": {
-            "pid": window.get("pid"),
-            "process": str(window.get("process") or ""),
-            "title": str(window.get("title") or ""),
-            "hwnd": str(window.get("hwnd") or ""),
-        },
-        "count": len(elements),
-        "truncated": bool(data.get("truncated", False)),
-        "elements": elements,
-    }
-
-
-def match_ui_element(
-    elements: list[dict[str, Any]],
-    name: str,
+def type_text(
+    text: str,
     *,
-    control_type: str | None = None,
-    exact: bool = False,
-) -> dict[str, Any] | None:
-    """Find the best matching UI element by name or automation_id."""
-    needle = str(name or "").strip().lower()
-    if not needle:
-        return None
-    want_type = _normalize_control_type(control_type).lower() if control_type else ""
-    candidates = [
-        el
-        for el in elements
-        if el.get("enabled", True)
-        and (not want_type or str(el.get("control_type") or "").lower() == want_type)
-    ]
-    # 1. Exact name match
-    for el in candidates:
-        if str(el.get("name") or "").strip().lower() == needle:
-            return el
-    # 2. Exact automation_id match
-    for el in candidates:
-        if str(el.get("automation_id") or "").strip().lower() == needle:
-            return el
-    if exact:
-        return None
-    # 3. Substring name match, preferring interactive control types and smaller boxes
-    partial = [el for el in candidates if needle in str(el.get("name") or "").lower()]
-    if not partial:
-        return None
-    partial.sort(
-        key=lambda el: (
-            0 if str(el.get("control_type") or "").lower() in _INTERACTIVE_CONTROL_TYPES else 1,
-            (el["rect"]["right"] - el["rect"]["left"]) * (el["rect"]["bottom"] - el["rect"]["top"]),
-        )
-    )
-    return partial[0]
-
-
-def ui_tree(
-    pid: int | None = None,
-    title_contains: str | None = None,
-    *,
-    control_type: str | None = None,
-    max_elements: int = 60,
+    press_enter: bool = False,
+    abort_on_user_input: bool = False,
+    min_idle_ms: int = 200,
 ) -> dict[str, Any]:
-    """Read visible enabled Windows UI Automation elements for a window.
-
-    When both ``pid`` and ``title_contains`` are omitted, inspects the current
-    foreground window.
-    """
-    if sys.platform != "win32":
-        return {"ok": False, "error_code": "windows_only", "elements": []}
-    cap = max(1, min(200, int(max_elements)))
-    want_type = _normalize_control_type(control_type).replace("'", "''") if control_type else ""
-    if pid is not None:
-        target_block = f"$proc = Get-Process -Id {int(pid)} -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1"
-    elif title_contains and title_contains.strip():
-        pat = title_contains.strip().replace("'", "''")
-        target_block = f"$proc = Get-Process | Where-Object {{ $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like '*{pat}*' }} | Select-Object -First 1"
-    else:
-        target_block = r"""
-Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);' -Name Win32UiaFg -Namespace Elora -ErrorAction SilentlyContinue
-$fg = [Elora.Win32UiaFg]::GetForegroundWindow()
-if ($fg -eq [IntPtr]::Zero) { (@{ error = 'no_foreground_window' } | ConvertTo-Json -Compress); exit 0 }
-[uint32]$fgPid = 0
-[void][Elora.Win32UiaFg]::GetWindowThreadProcessId($fg, [ref]$fgPid)
-$proc = Get-Process -Id $fgPid -ErrorAction SilentlyContinue
-"""
-    script = rf"""
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-{target_block}
-if (-not $proc -or $proc.MainWindowHandle -eq 0) {{
-  (@{{ error = 'window_not_found' }} | ConvertTo-Json -Compress); exit 0
-}}
-$hwnd = $proc.MainWindowHandle
-if ($fg -and $fg -ne [IntPtr]::Zero) {{ $hwnd = $fg }}
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-$condEnabled = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsEnabledProperty, $true)
-$condOnscreen = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
-$cond = New-Object System.Windows.Automation.AndCondition($condEnabled, $condOnscreen)
-$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-$wantType = '{want_type}'.ToLowerInvariant()
-$maxOut = {cap}
-$maxScan = 800
-$items = New-Object System.Collections.ArrayList
-$truncated = $false
-$i = 0
-foreach ($el in $all) {{
-  $i++
-  if ($i -gt $maxScan -or $items.Count -ge $maxOut) {{ $truncated = $true; break }}
-  try {{
-    $c = $el.Current
-    $ct = [string]$c.ControlType.ProgrammaticName
-    if ($ct.StartsWith('ControlType.')) {{ $ct = $ct.Substring(12) }}
-    if ($wantType -and $ct.ToLowerInvariant() -ne $wantType) {{ continue }}
-    $nm = [string]$c.Name
-    $aid = [string]$c.AutomationId
-    if (-not $nm.Trim() -and -not $aid.Trim()) {{ continue }}
-    $r = $c.BoundingRectangle
-    if ([double]::IsInfinity($r.Left) -or [double]::IsNaN($r.Left) -or $r.Width -le 0 -or $r.Height -le 0) {{ continue }}
-    [void]$items.Add(@{{
-      name = $nm
-      control_type = $ct
-      automation_id = $aid
-      enabled = [bool]$c.IsEnabled
-      rect = @{{
-        left = [int][math]::Round($r.Left)
-        top = [int][math]::Round($r.Top)
-        right = [int][math]::Round($r.Right)
-        bottom = [int][math]::Round($r.Bottom)
-      }}
-    }})
-  }} catch {{ continue }}
-}}
-$outObj = @{{
-  window = @{{
-    pid = [int]$proc.Id
-    process = [string]$proc.ProcessName
-    title = [string]$root.Current.Name
-    hwnd = [string]$hwnd
-  }}
-  truncated = $truncated
-  elements = @($items.ToArray())
-}}
-$outObj | ConvertTo-Json -Depth 4 -Compress
-"""
-    rc, out, err = _run_ps(script, timeout_s=12.0)
-    if rc != 0 or not out:
-        return {"ok": False, "error_code": err or "uia_failed", "elements": []}
-    return parse_ui_tree_json(out)
-
-
-def click_element(
-    name: str,
-    *,
-    control_type: str | None = None,
-    pid: int | None = None,
-    title_contains: str | None = None,
-    exact: bool = False,
-    button: str = "left",
-    double: bool = False,
-    abort_on_user_move: bool = True,
-    tree_fn=None,
-    click_fn=None,
-    cursor_fn=None,
-) -> dict[str, Any]:
-    """Find a named UI Automation element and click its bounding-box center."""
-    needle = str(name or "").strip()
-    if not needle:
-        return {"ok": False, "error_code": "missing_name"}
-    cur_start = (cursor_fn or get_cursor_pos)()
-    start_pos = (int(cur_start["x"]), int(cur_start["y"])) if cur_start.get("ok") else None
-    tree = (tree_fn or ui_tree)(
-        pid=pid,
-        title_contains=title_contains,
-        control_type=control_type,
-        max_elements=120,
-    )
-    if not tree.get("ok"):
-        return {"ok": False, "error_code": tree.get("error_code", "uia_failed"), "window": tree.get("window")}
-    el = match_ui_element(tree.get("elements") or [], needle, control_type=control_type, exact=exact)
-    if not el:
-        return {
-            "ok": False,
-            "error_code": "element_not_found",
-            "query": needle,
-            "window": tree.get("window"),
-            "scanned": tree.get("count", 0),
-        }
-    cx = int(el["rect"]["cx"])
-    cy = int(el["rect"]["cy"])
-    click_res = (click_fn or click_screen)(
-        cx,
-        cy,
-        button=button,
-        double=double,
-        abort_on_user_move=abort_on_user_move,
-        expected_cursor=start_pos,
-    )
-    if not click_res.get("ok"):
-        return {
-            "ok": False,
-            "error_code": click_res.get("error_code", "click_failed"),
-            "element": el,
-            "click": click_res,
-        }
-    return {"ok": True, "window": tree.get("window"), "element": el, "click": click_res}
-
-
-def type_text(text: str, *, press_enter: bool = False) -> dict[str, Any]:
     """Type literal text into the focused window via Windows SendKeys."""
     if sys.platform != "win32":
         return {"ok": False, "error_code": "windows_only"}
     raw = str(text or "")
     if not raw or len(raw) > 500:
         return {"ok": False, "error_code": "invalid_text"}
-    # Escape SendKeys special characters so text types literally.
+    if abort_on_user_input:
+        ovr = check_user_override(min_idle_ms=min_idle_ms)
+        if ovr.get("override"):
+            _audit("desktop.type", False, chars=len(raw), error_code="user_override")
+            return {"ok": False, "error_code": "user_override", **ovr}
+
     escaped = []
     for ch in raw:
         if ch in "+^%~(){}[]":
@@ -634,12 +753,20 @@ def type_text(text: str, *, press_enter: bool = False) -> dict[str, Any]:
     ps_str = send_str.replace("'", "''")
     script = f"Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{ps_str}'); 'OK'"
     rc, _, _ = _run_ps(script, timeout_s=6.0)
-    if rc != 0:
+    _mark_synthetic_input()
+    ok = rc == 0
+    _audit("desktop.type", ok, chars=len(raw), enter=bool(press_enter), error_code=None if ok else "type_failed")
+    if not ok:
         return {"ok": False, "error_code": "type_failed"}
     return {"ok": True, "chars": len(raw), "enter": bool(press_enter)}
 
 
-def send_key(combo: str) -> dict[str, Any]:
+def send_key(
+    combo: str,
+    *,
+    abort_on_user_input: bool = False,
+    min_idle_ms: int = 200,
+) -> dict[str, Any]:
     """Send an allowlisted hotkey/key name (e.g. enter, esc, tab, alt+tab, ctrl+s)."""
     if sys.platform != "win32":
         return {"ok": False, "error_code": "windows_only"}
@@ -664,9 +791,544 @@ def send_key(combo: str) -> dict[str, Any]:
     key = str(combo or "").strip().lower()
     if key not in mapping:
         return {"ok": False, "error_code": "unsupported_key"}
+    if abort_on_user_input:
+        ovr = check_user_override(min_idle_ms=min_idle_ms)
+        if ovr.get("override"):
+            _audit("desktop.key", False, key=key, error_code="user_override")
+            return {"ok": False, "error_code": "user_override", **ovr}
+
     ps_str = mapping[key].replace("'", "''")
     script = f"Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{ps_str}'); 'OK'"
     rc, _, _ = _run_ps(script, timeout_s=6.0)
-    if rc != 0:
+    _mark_synthetic_input()
+    ok = rc == 0
+    _audit("desktop.key", ok, key=key, error_code=None if ok else "key_failed")
+    if not ok:
         return {"ok": False, "error_code": "key_failed"}
     return {"ok": True, "key": key}
+
+
+# ---------------------------------------------------------------------------
+# Windows UI Automation tree reading, matching, invoking & safe clicking
+# ---------------------------------------------------------------------------
+
+
+def _normalize_control_type(raw: str) -> str:
+    val = str(raw or "").strip()
+    if val.startswith("ControlType."):
+        val = val.split(".", 1)[1]
+    return val
+
+
+def _canonical_uia_control_type(raw: str | None) -> str:
+    if not raw:
+        return ""
+    norm = _normalize_control_type(raw).lower()
+    return _CONTROL_TYPE_MAP.get(norm, "")
+
+
+def _parse_finite_coord(val: Any) -> int | None:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return int(round(num))
+
+
+def parse_ui_tree_json(raw: str) -> dict[str, Any]:
+    """Parse UI Automation PowerShell JSON output into a bounded normalized dict."""
+    text = str(raw or "").strip()
+    if not text:
+        return {"ok": False, "error_code": "empty_uia_output", "elements": []}
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return {"ok": False, "error_code": "invalid_uia_json", "elements": []}
+    if not isinstance(data, dict):
+        return {"ok": False, "error_code": "invalid_uia_payload", "elements": []}
+    if data.get("error"):
+        err_tok = _NON_WORD_RE.sub("_", str(data["error"]).strip().lower()).strip("_") or "uia_failed"
+        return {"ok": False, "error_code": err_tok[:48], "elements": []}
+
+    raw_items = data.get("elements") or []
+    if isinstance(raw_items, dict):
+        raw_items = [raw_items]
+    elements: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        rect = item.get("rect") if isinstance(item.get("rect"), dict) else {}
+        left = _parse_finite_coord(rect.get("left"))
+        top = _parse_finite_coord(rect.get("top"))
+        right = _parse_finite_coord(rect.get("right"))
+        bottom = _parse_finite_coord(rect.get("bottom"))
+        if left is None or top is None or right is None or bottom is None:
+            continue
+        if right <= left or bottom <= top:
+            continue
+        elements.append(
+            {
+                "name": _truncate(item.get("name"), _MAX_FIELD_CHARS),
+                "control_type": _normalize_control_type(str(item.get("control_type") or "")),
+                "automation_id": _truncate(item.get("automation_id"), _MAX_ID_CHARS),
+                "enabled": bool(item.get("enabled", True)),
+                "rect": {
+                    "left": left,
+                    "top": top,
+                    "right": right,
+                    "bottom": bottom,
+                    "cx": (left + right) // 2,
+                    "cy": (top + bottom) // 2,
+                },
+            }
+        )
+    window = data.get("window") if isinstance(data.get("window"), dict) else {}
+    return {
+        "ok": True,
+        "window": {
+            "pid": window.get("pid"),
+            "process": _truncate(window.get("process"), _MAX_ID_CHARS),
+            "title": _truncate(window.get("title"), _MAX_FIELD_CHARS),
+            "hwnd": str(window.get("hwnd") or ""),
+        },
+        "count": len(elements),
+        "truncated": bool(data.get("truncated", False)),
+        "elements": elements,
+    }
+
+
+def _rect_area(element: dict[str, Any]) -> int:
+    rect = element.get("rect") or {}
+    return max(0, int(rect.get("right", 0)) - int(rect.get("left", 0))) * max(
+        0, int(rect.get("bottom", 0)) - int(rect.get("top", 0))
+    )
+
+
+def match_ui_element(
+    elements: list[dict[str, Any]],
+    name: str,
+    *,
+    control_type: str | None = None,
+    exact: bool = False,
+) -> dict[str, Any] | None:
+    """Find the best matching UI element by name or automation_id."""
+    needle = str(name or "").strip().lower()
+    if not needle:
+        return None
+    want_type = _normalize_control_type(control_type).lower() if control_type else ""
+    candidates = [
+        el
+        for el in elements
+        if el.get("enabled", True)
+        and (not want_type or str(el.get("control_type") or "").lower() == want_type)
+    ]
+    for el in candidates:
+        if str(el.get("name") or "").strip().lower() == needle:
+            return el
+    for el in candidates:
+        if str(el.get("automation_id") or "").strip().lower() == needle:
+            return el
+    if exact:
+        return None
+    partial = [el for el in candidates if needle in str(el.get("name") or "").lower()]
+    if not partial:
+        return None
+    partial.sort(
+        key=lambda el: (
+            0 if str(el.get("control_type") or "").lower() in _INTERACTIVE_CONTROL_TYPES else 1,
+            _rect_area(el),
+        )
+    )
+    return partial[0]
+
+
+def _build_ui_tree_script(
+    *,
+    pid: int | None = None,
+    title_contains: str | None = None,
+    control_type: str | None = None,
+    max_elements: int = 60,
+) -> str:
+    cap = clamp_max_elements(max_elements)
+    canonical_ct = _canonical_uia_control_type(control_type)
+
+    if pid is not None:
+        p_int = strict_int(pid)
+        target_block = rf"""
+$proc = Get-Process -Id {p_int} -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1
+if (-not $proc -or $proc.MainWindowHandle -eq 0) {{ (@{{ error = 'window_not_found' }} | ConvertTo-Json -Compress); exit 0 }}
+$hwnd = $proc.MainWindowHandle
+"""
+    elif title_contains and title_contains.strip():
+        match_expr = _ps_title_match_expr(title_contains)
+        target_block = rf"""
+$proc = Get-Process | Where-Object {{ $_.MainWindowHandle -ne 0 -and {match_expr} }} | Select-Object -First 1
+if (-not $proc -or $proc.MainWindowHandle -eq 0) {{ (@{{ error = 'window_not_found' }} | ConvertTo-Json -Compress); exit 0 }}
+$hwnd = $proc.MainWindowHandle
+"""
+    else:
+        target_block = r"""
+Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);' -Name Win32UiaFg -Namespace Elora -ErrorAction SilentlyContinue
+$fg = [Elora.Win32UiaFg]::GetForegroundWindow()
+if ($fg -eq [IntPtr]::Zero) { (@{ error = 'no_foreground_window' } | ConvertTo-Json -Compress); exit 0 }
+[uint32]$fgPid = 0
+[void][Elora.Win32UiaFg]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+$proc = Get-Process -Id $fgPid -ErrorAction SilentlyContinue
+$hwnd = $fg
+"""
+
+    ct_cond_block = ""
+    if canonical_ct:
+        ct_cond_block = rf"""
+$condType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::{canonical_ct})
+$cond = New-Object System.Windows.Automation.AndCondition($cond, $condType)
+"""
+
+    return rf"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+{target_block}
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+$condEnabled = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsEnabledProperty, $true)
+$condOnscreen = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+$cond = New-Object System.Windows.Automation.AndCondition($condEnabled, $condOnscreen)
+{ct_cond_block}
+$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+$maxOut = {cap}
+$maxScan = {_MAX_SCAN_ELEMENTS}
+$maxField = {_MAX_FIELD_CHARS}
+$maxId = {_MAX_ID_CHARS}
+$items = New-Object System.Collections.ArrayList
+$truncated = $false
+$i = 0
+foreach ($el in $all) {{
+  $i++
+  if ($i -gt $maxScan -or $items.Count -ge $maxOut) {{ $truncated = $true; break }}
+  try {{
+    $c = $el.Current
+    $nm = [string]$c.Name
+    $aid = [string]$c.AutomationId
+    if (-not $nm.Trim() -and -not $aid.Trim()) {{ continue }}
+    $r = $c.BoundingRectangle
+    if ([double]::IsInfinity($r.Left) -or [double]::IsNaN($r.Left) -or
+        [double]::IsInfinity($r.Top) -or [double]::IsNaN($r.Top) -or
+        [double]::IsInfinity($r.Right) -or [double]::IsNaN($r.Right) -or
+        [double]::IsInfinity($r.Bottom) -or [double]::IsNaN($r.Bottom) -or
+        $r.Width -le 0 -or $r.Height -le 0) {{ continue }}
+    $ct = [string]$c.ControlType.ProgrammaticName
+    if ($ct.StartsWith('ControlType.')) {{ $ct = $ct.Substring(12) }}
+    if ($nm.Length -gt $maxField) {{ $nm = $nm.Substring(0, $maxField) }}
+    if ($aid.Length -gt $maxId) {{ $aid = $aid.Substring(0, $maxId) }}
+    [void]$items.Add(@{{
+      name = $nm
+      control_type = $ct
+      automation_id = $aid
+      enabled = [bool]$c.IsEnabled
+      rect = @{{
+        left = [int][math]::Round($r.Left)
+        top = [int][math]::Round($r.Top)
+        right = [int][math]::Round($r.Right)
+        bottom = [int][math]::Round($r.Bottom)
+      }}
+    }})
+  }} catch {{ continue }}
+}}
+$title = [string]$root.Current.Name
+if ($title.Length -gt $maxField) {{ $title = $title.Substring(0, $maxField) }}
+$outObj = @{{
+  window = @{{
+    pid = if ($proc) {{ [int]$proc.Id }} else {{ $null }}
+    process = if ($proc) {{ [string]$proc.ProcessName }} else {{ '' }}
+    title = $title
+    hwnd = [string]$hwnd
+  }}
+  truncated = $truncated
+  elements = @($items.ToArray())
+}}
+$outObj | ConvertTo-Json -Depth 4 -Compress
+"""
+
+
+def ui_tree(
+    pid: int | None = None,
+    title_contains: str | None = None,
+    *,
+    control_type: str | None = None,
+    max_elements: int = 60,
+    ps_runner=None,
+) -> dict[str, Any]:
+    """Read visible enabled Windows UI Automation elements for a window."""
+    if sys.platform != "win32" and ps_runner is None:
+        return {"ok": False, "error_code": "windows_only", "elements": []}
+    if pid is not None and (strict_int(pid) is None or int(pid) <= 0):
+        return {"ok": False, "error_code": "invalid_pid", "elements": []}
+    if control_type and not _canonical_uia_control_type(control_type):
+        return {"ok": False, "error_code": "invalid_control_type", "elements": []}
+
+    _init_win32()
+    script = _build_ui_tree_script(
+        pid=pid,
+        title_contains=title_contains,
+        control_type=control_type,
+        max_elements=max_elements,
+    )
+    runner = ps_runner or _run_ps
+    rc, out, err = runner(script, timeout_s=12.0)
+    if rc != 0 or not out:
+        code, detail = _sanitize_ps_error(rc, err)
+        _audit("desktop.ui_tree", False, pid=pid, title=title_contains, error_code=code)
+        return {"ok": False, "error_code": code, "detail": detail, "elements": []}
+    parsed = parse_ui_tree_json(out)
+    win = parsed.get("window") or {}
+    _audit(
+        "desktop.ui_tree",
+        bool(parsed.get("ok")),
+        pid=win.get("pid"),
+        title=win.get("title"),
+        count=parsed.get("count", 0),
+        error_code=None if parsed.get("ok") else parsed.get("error_code"),
+    )
+    return parsed
+
+
+def invoke_element(
+    name: str,
+    *,
+    control_type: str | None = None,
+    pid: int | None = None,
+    hwnd: int | str | None = None,
+    title_contains: str | None = None,
+    exact: bool = False,
+    ps_runner=None,
+) -> dict[str, Any]:
+    """Invoke a named UIA element directly via Invoke/Toggle/SelectionItem patterns."""
+    if sys.platform != "win32" and ps_runner is None:
+        return {"ok": False, "error_code": "windows_only"}
+    needle = str(name or "").strip()
+    if not needle:
+        return {"ok": False, "error_code": "missing_name"}
+    canonical_ct = _canonical_uia_control_type(control_type)
+    if control_type and not canonical_ct:
+        return {"ok": False, "error_code": "invalid_control_type"}
+
+    if hwnd is not None and str(hwnd).strip().isdigit():
+        target_block = f"$hwnd = [IntPtr]::new([long]{int(str(hwnd).strip())})"
+    elif pid is not None and strict_int(pid) is not None and int(pid) > 0:
+        target_block = rf"""
+$proc = Get-Process -Id {int(pid)} -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1
+if (-not $proc -or $proc.MainWindowHandle -eq 0) {{ (@{{ ok = $false; error_code = 'window_not_found' }} | ConvertTo-Json -Compress); exit 0 }}
+$hwnd = $proc.MainWindowHandle
+"""
+    elif title_contains and title_contains.strip():
+        match_expr = _ps_title_match_expr(title_contains)
+        target_block = rf"""
+$proc = Get-Process | Where-Object {{ $_.MainWindowHandle -ne 0 -and {match_expr} }} | Select-Object -First 1
+if (-not $proc -or $proc.MainWindowHandle -eq 0) {{ (@{{ ok = $false; error_code = 'window_not_found' }} | ConvertTo-Json -Compress); exit 0 }}
+$hwnd = $proc.MainWindowHandle
+"""
+    else:
+        target_block = r"""
+Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();' -Name Win32UiaInv -Namespace Elora -ErrorAction SilentlyContinue
+$hwnd = [Elora.Win32UiaInv]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) { (@{ ok = $false; error_code = 'no_foreground_window' } | ConvertTo-Json -Compress); exit 0 }
+"""
+
+    escaped_name = needle.replace("'", "''")
+    exact_flag = "$true" if exact else "$false"
+    ct_cond = ""
+    if canonical_ct:
+        ct_cond = rf"""
+$condType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::{canonical_ct})
+$cond = New-Object System.Windows.Automation.AndCondition($cond, $condType)
+"""
+
+    script = rf"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+{target_block}
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+$condEnabled = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsEnabledProperty, $true)
+$cond = $condEnabled
+{ct_cond}
+$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+$needle = '{escaped_name}'.ToLowerInvariant()
+$exactOnly = {exact_flag}
+$target = $null
+$partial = $null
+$i = 0
+foreach ($el in $all) {{
+  $i++
+  if ($i -gt {_MAX_SCAN_ELEMENTS}) {{ break }}
+  try {{
+    $nm = ([string]$el.Current.Name).Trim().ToLowerInvariant()
+    $aid = ([string]$el.Current.AutomationId).Trim().ToLowerInvariant()
+    if ($nm -eq $needle -or $aid -eq $needle) {{ $target = $el; break }}
+    if (-not $exactOnly -and -not $partial -and $nm.Contains($needle)) {{ $partial = $el }}
+  }} catch {{ continue }}
+}}
+if (-not $target) {{ $target = $partial }}
+if (-not $target) {{ (@{{ ok = $false; error_code = 'element_not_found' }} | ConvertTo-Json -Compress); exit 0 }}
+$pat = $null
+if ($target.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {{
+  $pat.Invoke()
+  (@{{ ok = $true; method = 'uia_invoke'; name = [string]$target.Current.Name }} | ConvertTo-Json -Compress); exit 0
+}}
+if ($target.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pat)) {{
+  $pat.Toggle()
+  (@{{ ok = $true; method = 'uia_toggle'; name = [string]$target.Current.Name }} | ConvertTo-Json -Compress); exit 0
+}}
+if ($target.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) {{
+  $pat.Select()
+  (@{{ ok = $true; method = 'uia_select'; name = [string]$target.Current.Name }} | ConvertTo-Json -Compress); exit 0
+}}
+(@{{ ok = $false; error_code = 'pattern_not_supported'; name = [string]$target.Current.Name }} | ConvertTo-Json -Compress)
+"""
+    runner = ps_runner or _run_ps
+    rc, out, err = runner(script, timeout_s=10.0)
+    if rc != 0 or not out:
+        code, detail = _sanitize_ps_error(rc, err)
+        return {"ok": False, "error_code": code, "detail": detail}
+    try:
+        res = json.loads(out)
+    except json.JSONDecodeError:
+        return {"ok": False, "error_code": "invalid_uia_json"}
+    if not isinstance(res, dict):
+        return {"ok": False, "error_code": "invalid_uia_payload"}
+    return res
+
+
+def click_element(
+    name: str,
+    *,
+    control_type: str | None = None,
+    pid: int | None = None,
+    title_contains: str | None = None,
+    exact: bool = False,
+    button: str = "left",
+    double: bool = False,
+    prefer_invoke: bool = True,
+    auto_focus: bool = True,
+    abort_on_user_move: bool = True,
+    tree_fn=None,
+    invoke_fn=None,
+    focus_fn=None,
+    owner_fn=None,
+    click_fn=None,
+    cursor_fn=None,
+) -> dict[str, Any]:
+    """Invoke or safely coordinate-click a named UI Automation element.
+
+    - Validates inputs before calling ``ui_tree``.
+    - When ``prefer_invoke=True`` (left single-click), tries UIA
+      ``InvokePattern`` / ``TogglePattern`` / ``SelectionItemPattern`` first.
+    - Before coordinate-clicking, focuses the target window if requested and
+      verifies ``WindowFromPoint(cx, cy)`` matches the target window so an
+      occluded/background window is never clicked by mistake.
+    - Forwards ``cursor_fn`` cleanly into ``click_screen`` and logs to
+      ``state/actions.jsonl``.
+    """
+    needle = str(name or "").strip()
+    if not needle:
+        return {"ok": False, "error_code": "missing_name"}
+    if button not in ("left", "right"):
+        return {"ok": False, "error_code": "invalid_button"}
+    if control_type and not _canonical_uia_control_type(control_type):
+        return {"ok": False, "error_code": "invalid_control_type"}
+
+    start_pos: tuple[int, int] | None = None
+    if abort_on_user_move:
+        cur_start = (cursor_fn or get_cursor_pos)()
+        if cur_start.get("ok"):
+            start_pos = (int(cur_start["x"]), int(cur_start["y"]))
+
+    tree = (tree_fn or ui_tree)(
+        pid=pid,
+        title_contains=title_contains,
+        control_type=control_type,
+        max_elements=120,
+    )
+    if not tree.get("ok"):
+        code = str(tree.get("error_code") or "uia_failed")
+        _audit("desktop.click_element", False, name=needle, error_code=code)
+        return {"ok": False, "error_code": code, "window": tree.get("window")}
+
+    el = match_ui_element(tree.get("elements") or [], needle, control_type=control_type, exact=exact)
+    if not el:
+        _audit("desktop.click_element", False, name=needle, error_code="element_not_found")
+        return {
+            "ok": False,
+            "error_code": "element_not_found",
+            "query": needle,
+            "window": tree.get("window"),
+            "scanned": tree.get("count", 0),
+        }
+
+    win = tree.get("window") or {}
+    target_hwnd = win.get("hwnd") or None
+    target_pid = strict_int(win.get("pid"))
+
+    # 1. Preferred path: programmatic UIA Invoke/Toggle/SelectionItem (no cursor hijack).
+    if prefer_invoke and button == "left" and not double:
+        invoker = invoke_fn or (invoke_element if tree_fn is None else None)
+        if invoker is not None:
+            inv_res = invoker(
+                needle,
+                control_type=control_type,
+                pid=target_pid,
+                hwnd=target_hwnd,
+                title_contains=title_contains,
+                exact=exact,
+            )
+            if inv_res.get("ok"):
+                _audit(
+                    "desktop.click_element",
+                    True,
+                    name=el.get("name") or needle,
+                    method=inv_res.get("method", "uia_invoke"),
+                    pid=target_pid,
+                )
+                return {"ok": True, "method": inv_res.get("method", "uia_invoke"), "window": win, "element": el}
+
+    # 2. Fallback path: verify foreground & unoccluded point before coordinate click.
+    cx = int(el["rect"]["cx"])
+    cy = int(el["rect"]["cy"])
+
+    check_owner = owner_fn or verify_point_owner
+    owner = check_owner(cx, cy, target_hwnd, expected_pid=target_pid)
+    if not owner.get("ok") and auto_focus and target_pid is not None:
+        (focus_fn or focus_window)(pid=target_pid)
+        time.sleep(0.08)
+        owner = check_owner(cx, cy, target_hwnd, expected_pid=target_pid)
+    if not owner.get("ok"):
+        code = str(owner.get("error_code") or "target_occluded")
+        _audit("desktop.click_element", False, name=el.get("name") or needle, x=cx, y=cy, error_code=code)
+        return {"ok": False, "error_code": code, "window": win, "element": el, "owner": owner}
+
+    click_res = (click_fn or click_screen)(
+        cx,
+        cy,
+        button=button,
+        double=double,
+        abort_on_user_move=abort_on_user_move,
+        expected_cursor=start_pos,
+        cursor_fn=cursor_fn,
+    )
+    if not click_res.get("ok"):
+        code = str(click_res.get("error_code") or "click_failed")
+        _audit("desktop.click_element", False, name=el.get("name") or needle, x=cx, y=cy, error_code=code)
+        return {"ok": False, "error_code": code, "window": win, "element": el, "click": click_res}
+
+    _audit(
+        "desktop.click_element",
+        True,
+        name=el.get("name") or needle,
+        method="coordinate_click",
+        x=cx,
+        y=cy,
+        pid=target_pid,
+    )
+    return {"ok": True, "method": "coordinate_click", "window": win, "element": el, "click": click_res}

@@ -37,7 +37,8 @@ from elora.events import (
     is_daemon_paused,
     set_daemon_paused,
 )
-from elora.hands import desktop as desktop_hands
+from elora.hands import desktop as desktop_api
+from elora.hands import desktop_hands
 from elora.hands.registry import build_default_registry
 from elora.learning import LearningStore
 from elora.loop import run_goal
@@ -1449,7 +1450,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_windows(self) -> None:
         try:
-            self._send_json(200, {"ok": True, "windows": desktop_hands.list_windows()})
+            self._send_json(200, {"ok": True, "windows": desktop_api.list_windows()})
         except Exception:
             self._send_json(500, {"ok": False, "error_code": "windows_error"})
 
@@ -1459,7 +1460,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._send_json(err_status, {"ok": False, "error_code": "bad_request"})
             return
         capture_path = self.server.persona_path.parent.parent / "tmp" / "capture.png"
-        res = desktop_hands.capture_screen(capture_path)
+        res = desktop_api.capture_screen(capture_path)
         self._send_json(200 if res.get("ok") else 500, res)
 
     def _handle_screen_latest(self) -> None:
@@ -1494,58 +1495,21 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
         kind = str(data.get("kind") or "").strip()
         args = data.get("args") if isinstance(data.get("args"), dict) else {}
 
+        policy = self.server.policy
         if kind == "apps.open":
-            res = desktop_hands.open_app(str(args.get("target") or ""))
+            res = desktop_hands.open_app(args, policy)
         elif kind == "apps.focus":
-            pid_val = args.get("pid")
-            title_val = args.get("title")
-            res = desktop_hands.focus_window(
-                pid=int(pid_val) if isinstance(pid_val, int) and not isinstance(pid_val, bool) else None,
-                title_contains=str(title_val) if isinstance(title_val, str) else None,
-            )
+            res = desktop_hands.focus_window(args, policy)
         elif kind == "desktop.click":
-            x_val = args.get("x")
-            y_val = args.get("y")
-            if not isinstance(x_val, int) or isinstance(x_val, bool) or not isinstance(y_val, int) or isinstance(y_val, bool):
-                self._send_json(400, {"ok": False, "error_code": "invalid_coordinates"})
-                return
-            res = desktop_hands.click_screen(
-                x_val,
-                y_val,
-                button=str(args.get("button") or "left"),
-                double=bool(args.get("double", False)),
-            )
+            res = desktop_hands.click(args, policy)
         elif kind == "desktop.type":
-            res = desktop_hands.type_text(str(args.get("text") or ""), press_enter=bool(args.get("enter", False)))
+            res = desktop_hands.type_text(args, policy)
         elif kind == "desktop.key":
-            res = desktop_hands.send_key(str(args.get("key") or ""))
+            res = desktop_hands.press_key(args, policy)
         elif kind == "desktop.ui_tree":
-            pid_val = args.get("pid")
-            title_val = args.get("title")
-            ctype_val = args.get("control_type")
-            max_el = args.get("max_elements", 60)
-            if isinstance(max_el, bool) or not isinstance(max_el, int):
-                max_el = 60
-            res = desktop_hands.ui_tree(
-                pid=int(pid_val) if isinstance(pid_val, int) and not isinstance(pid_val, bool) else None,
-                title_contains=str(title_val) if isinstance(title_val, str) else None,
-                control_type=str(ctype_val) if isinstance(ctype_val, str) else None,
-                max_elements=max(1, min(200, max_el)),
-            )
+            res = desktop_hands.ui_tree(args, policy)
         elif kind == "desktop.click_element":
-            pid_val = args.get("pid")
-            title_val = args.get("title")
-            ctype_val = args.get("control_type")
-            res = desktop_hands.click_element(
-                str(args.get("name") or ""),
-                control_type=str(ctype_val) if isinstance(ctype_val, str) else None,
-                pid=int(pid_val) if isinstance(pid_val, int) and not isinstance(pid_val, bool) else None,
-                title_contains=str(title_val) if isinstance(title_val, str) else None,
-                exact=bool(args.get("exact", False)),
-                button=str(args.get("button") or "left"),
-                double=bool(args.get("double", False)),
-                abort_on_user_move=bool(args.get("abort_on_user_move", True)),
-            )
+            res = desktop_hands.click_element(args, policy)
         else:
             self._send_json(400, {"ok": False, "error_code": "unknown_action"})
             return

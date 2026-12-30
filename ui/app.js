@@ -254,30 +254,70 @@
         }
       }
       syncHero();
-      traceText.textContent = `Loaded saved chat (${(sess.messages || []).length / 2} turns)`;
+      const msgCount = (sess.messages || []).length;
+      const turnsLabel = msgCount % 2 === 0 ? `${msgCount / 2} turns` : `${msgCount} msgs`;
+      traceText.textContent = `Loaded saved chat (${turnsLabel})`;
       loadSessions();
     } catch (_err) {
       showBanner("Failed to open saved chat.", true);
     }
   }
 
+  function armConfirm(btn, normalLabel, confirmLabel, onConfirm) {
+    let timer = null;
+    btn.addEventListener("click", async () => {
+      if (btn.dataset.confirming === "1") {
+        if (timer) clearTimeout(timer);
+        btn.dataset.confirming = "0";
+        btn.classList.remove("btn-confirm");
+        btn.textContent = normalLabel;
+        await onConfirm();
+        return;
+      }
+      btn.dataset.confirming = "1";
+      btn.classList.add("btn-confirm");
+      btn.textContent = confirmLabel;
+      timer = setTimeout(() => {
+        btn.dataset.confirming = "0";
+        btn.classList.remove("btn-confirm");
+        btn.textContent = normalLabel;
+      }, 4000);
+    });
+  }
+
+  async function apiJson(url, options) {
+    const resp = await fetch(url, options);
+    if (handleAuthStatus(resp.status)) return { ok: false, authFailed: true, status: resp.status, data: {} };
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_err) {
+      data = {};
+    }
+    return { ok: resp.ok && data.ok !== false, authFailed: false, status: resp.status, data };
+  }
+
   async function archiveSession(sid) {
     try {
-      const resp = await fetch("/api/sessions/archive", {
+      const res = await apiJson("/api/sessions/archive", {
         method: "POST",
         headers: apiHeaders(true),
         body: JSON.stringify({ session_id: sid }),
       });
-      if (handleAuthStatus(resp.status)) return;
+      if (res.authFailed) return;
+      if (!res.ok) {
+        showBanner(`Could not archive chat: ${res.data.error_code || res.status}. Try refreshing History.`, true);
+        return;
+      }
       if (sid === sessionId) {
         sessionId = "";
         clearEl(messagesEl);
         syncHero();
       }
       loadSessions();
-      showBanner("Chat moved to archive (D:\\Archive\\elora-v2\\chats).", false);
+      showBanner("Chat moved to archive.", false);
     } catch (_err) {
-      showBanner("Failed to archive chat.", true);
+      showBanner("Failed to archive chat. Check that the ELORA server is running.", true);
     }
   }
 
@@ -306,6 +346,16 @@
     }
   }
 
+  const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+
+  function syncTabOrientation() {
+    const tablist = document.querySelector(".view-tabs");
+    if (!tablist) return;
+    tablist.setAttribute("aria-orientation", window.innerWidth <= 900 ? "horizontal" : "vertical");
+  }
+  syncTabOrientation();
+  window.addEventListener("resize", syncTabOrientation);
+
   function switchView(name) {
     if (!views[name]) return;
     for (const tab of viewTabs) {
@@ -318,6 +368,11 @@
       el.classList.toggle("is-active", k === name);
     }
     if (topbarView) topbarView.textContent = VIEW_LABELS[name] || name;
+    try {
+      if (window.location.hash !== `#${name}`) {
+        window.history.replaceState(null, "", `#${name}`);
+      }
+    } catch (_e) {}
     if (name === "brain") {
       renderBrain();
       loadKeys();
@@ -346,7 +401,7 @@
   }
 
   function logAction(text) {
-    const stamp = new Date().toLocaleTimeString([], { hour12: false });
+    const stamp = timeFmt.format(new Date());
     actionLog.textContent = `[${stamp}] ${text}`;
   }
 
@@ -371,9 +426,9 @@
     targetSelect.value = stillValid ? prev : "";
   }
 
-  // Safe DOM-only inline markdown formatter (**bold**, `code`)
+  // Safe DOM-only inline markdown formatter (**bold**, *italic*, `code`, https links)
   function appendInline(parent, text) {
-    const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+    const parts = String(text || "").split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/g);
     for (const part of parts) {
       if (!part) continue;
       if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
@@ -385,6 +440,22 @@
         const strong = document.createElement("strong");
         strong.textContent = part.slice(2, -2);
         parent.appendChild(strong);
+      } else if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
+        const em = document.createElement("em");
+        em.textContent = part.slice(1, -1);
+        parent.appendChild(em);
+      } else if (part.startsWith("[") && part.includes("](http")) {
+        const m = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(part);
+        if (m) {
+          const a = document.createElement("a");
+          a.href = m[2];
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = m[1];
+          parent.appendChild(a);
+        } else {
+          parent.appendChild(document.createTextNode(part));
+        }
       } else {
         parent.appendChild(document.createTextNode(part));
       }
@@ -427,22 +498,42 @@
       } else {
         const lines = seg.split("\n");
         let listEl = null;
+        let listTag = "";
         for (const line of lines) {
           const trimmed = line.trim();
           if (!trimmed) {
             listEl = null;
+            listTag = "";
             continue;
           }
           if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
-            if (!listEl) {
+            if (!listEl || listTag !== "ul") {
               listEl = document.createElement("ul");
+              listTag = "ul";
               root.appendChild(listEl);
             }
             const li = document.createElement("li");
             appendInline(li, trimmed.slice(2));
             listEl.appendChild(li);
+          } else if (/^\d+\.\s+/.test(trimmed)) {
+            if (!listEl || listTag !== "ol") {
+              listEl = document.createElement("ol");
+              listTag = "ol";
+              root.appendChild(listEl);
+            }
+            const li = document.createElement("li");
+            appendInline(li, trimmed.replace(/^\d+\.\s+/, ""));
+            listEl.appendChild(li);
+          } else if (/^#{1,4}\s+/.test(trimmed)) {
+            listEl = null;
+            listTag = "";
+            const h = document.createElement("p");
+            h.className = "md-heading";
+            appendInline(h, trimmed.replace(/^#{1,4}\s+/, ""));
+            root.appendChild(h);
           } else {
             listEl = null;
+            listTag = "";
             const p = document.createElement("p");
             appendInline(p, line);
             root.appendChild(p);
@@ -486,9 +577,12 @@
       body.textContent = text;
       card.appendChild(body);
     }
+    const nearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 120;
     messagesEl.appendChild(card);
     syncHero();
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    if (nearBottom || role === "user") {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
   }
 
   async function refreshStatus() {
@@ -839,6 +933,10 @@
       if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
       lastBlobUrl = URL.createObjectURL(blob);
       screenImg.src = lastBlobUrl;
+      if (captureWidth > 0 && captureHeight > 0) {
+        screenImg.width = captureWidth;
+        screenImg.height = captureHeight;
+      }
       screenImg.classList.remove("is-hidden");
       screenEmpty.classList.add("is-hidden");
       const kb = Math.round((meta.bytes || 0) / 1024);
@@ -858,8 +956,7 @@
       showBanner(msg, false);
       if (armChip) {
         armChip.classList.remove("needs-attention");
-        void armChip.offsetWidth;
-        armChip.classList.add("needs-attention");
+        requestAnimationFrame(() => armChip.classList.add("needs-attention"));
       }
       return;
     }
@@ -953,10 +1050,13 @@
       }
 
       clearEl(resourceStats);
+      const cFree = d.disks && d.disks["C:"] && typeof d.disks["C:"].free_gb === "number" ? `${d.disks["C:"].free_gb} GB` : "—";
+      const dFree = d.disks && d.disks["D:"] && typeof d.disks["D:"].free_gb === "number" ? `${d.disks["D:"].free_gb} GB` : "—";
+      const ramFree = d.ram && typeof d.ram.free_mb === "number" ? `${Math.round(d.ram.free_mb)} MB` : "—";
       const stats = [
-        ["Free RAM", `${Math.round(d.ram.free_mb || 0)} MB`],
-        ["C: Free", `${(d.disks["C:"] || {}).free_gb || 0} GB`],
-        ["D: Free", `${(d.disks["D:"] || {}).free_gb || 0} GB`],
+        ["Free RAM", ramFree],
+        ["C: Free", cFree],
+        ["D: Free", dFree],
       ];
       for (const [k, v] of stats) {
         const box = document.createElement("div");
@@ -1233,16 +1333,23 @@
           del.type = "button";
           del.className = "btn-quiet mem-delete-btn";
           del.textContent = "Delete";
-          del.addEventListener("click", async () => {
-            const dr = await fetch("/api/memory/delete", {
-              method: "POST",
-              headers: apiHeaders(true),
-              body: JSON.stringify({ slug: n.slug }),
-            });
-            if (dr.ok) {
+          armConfirm(del, "Delete", "Confirm?", async () => {
+            try {
+              const res = await apiJson("/api/memory/delete", {
+                method: "POST",
+                headers: apiHeaders(true),
+                body: JSON.stringify({ slug: n.slug }),
+              });
+              if (res.authFailed) return;
+              if (!res.ok) {
+                showBanner(`Could not delete ${n.slug}.md: ${res.data.error_code || res.status}`, true);
+                return;
+              }
               showBanner(`Deleted memory note: ${n.slug}.md`, false);
               loadMemory("");
               loadObservatory();
+            } catch (_err) {
+              showBanner(`Failed to delete ${n.slug}.md. Check server connection.`, true);
             }
           });
           top.appendChild(slugEl);
@@ -1275,7 +1382,7 @@
           top.textContent = `${origin} · ${info.done || 0}/${info.total || 0} done (${Math.round((info.success_rate || 0) * 100)}%)`;
           const body = document.createElement("div");
           body.className = "ops-row-title";
-          body.textContent = info.fix || info.common_error || info.latest_summary || "—";
+          appendInline(body, info.fix || info.common_error || info.latest_summary || "—");
           row.appendChild(top);
           row.appendChild(body);
           lessonsCol.appendChild(row);
@@ -1641,12 +1748,22 @@
             btn.className = "btn-subtle";
             btn.textContent = dec === "approve" ? "Approve" : "Deny";
             btn.addEventListener("click", async () => {
-              await fetch("/api/approvals/decide", {
-                method: "POST",
-                headers: apiHeaders(true),
-                body: JSON.stringify({ id: ap.id, decision: dec }),
-              });
-              loadApprovals();
+              try {
+                const res = await apiJson("/api/approvals/decide", {
+                  method: "POST",
+                  headers: apiHeaders(true),
+                  body: JSON.stringify({ id: ap.id, decision: dec }),
+                });
+                if (res.authFailed) return;
+                if (!res.ok) {
+                  showBanner(`Could not ${dec} approval: ${res.data.error_code || res.status}`, true);
+                  return;
+                }
+                showBanner(`Approval ${dec}d.`, false);
+                loadApprovals();
+              } catch (_err) {
+                showBanner(`Approval ${dec} failed. Check server connection.`, true);
+              }
             });
             acts.appendChild(btn);
           }
@@ -1659,16 +1776,16 @@
 
   async function shipyardAct(action, name) {
     try {
-      const resp = await fetch("/api/shipyard/action", {
+      const res = await apiJson("/api/shipyard/action", {
         method: "POST",
         headers: apiHeaders(true),
         body: JSON.stringify({ action, name }),
       });
-      const d = await resp.json();
-      showBanner(`${action} ${name}: ${d.ok ? "ok" : (d.error || d.error_code || "failed")}`, !d.ok);
+      if (res.authFailed) return;
+      showBanner(`${action} ${name}: ${res.ok ? "ok" : (res.data.error || res.data.error_code || res.status)}`, !res.ok);
       loadShipyard();
     } catch (_e) {
-      showBanner(`Shipyard ${action} failed.`, true);
+      showBanner(`Shipyard ${action} failed. Check server connection.`, true);
     }
   }
 
@@ -1700,7 +1817,11 @@
             btn.type = "button";
             btn.className = "btn-quiet";
             btn.textContent = label;
-            btn.addEventListener("click", () => shipyardAct(act, b.name));
+            if (act === "deploy" || act === "rollback") {
+              armConfirm(btn, label, `Confirm ${label}?`, () => shipyardAct(act, b.name));
+            } else {
+              btn.addEventListener("click", () => shipyardAct(act, b.name));
+            }
             acts.appendChild(btn);
           }
           row.appendChild(acts);
@@ -1729,7 +1850,11 @@
             btn.type = "button";
             btn.className = "btn-quiet";
             btn.textContent = label;
-            btn.addEventListener("click", () => shipyardAct(act, ex.name));
+            if (act === "extension_integrate" || act === "extension_rollback") {
+              armConfirm(btn, label, `Confirm ${label}?`, () => shipyardAct(act, ex.name));
+            } else {
+              btn.addEventListener("click", () => shipyardAct(act, ex.name));
+            }
             acts.appendChild(btn);
           }
           row.appendChild(acts);
@@ -1808,24 +1933,43 @@
         tog.className = "btn-quiet";
         tog.textContent = s.enabled ? "Pause" : "Resume";
         tog.addEventListener("click", async () => {
-          await fetch("/api/schedules/toggle", {
-            method: "POST",
-            headers: apiHeaders(true),
-            body: JSON.stringify({ id: s.id, enabled: !s.enabled }),
-          });
-          loadSchedules();
+          try {
+            const res = await apiJson("/api/schedules/toggle", {
+              method: "POST",
+              headers: apiHeaders(true),
+              body: JSON.stringify({ id: s.id, enabled: !s.enabled }),
+            });
+            if (res.authFailed) return;
+            if (!res.ok) {
+              showBanner(`Could not toggle schedule: ${res.data.error_code || res.status}`, true);
+              return;
+            }
+            loadSchedules();
+          } catch (_err) {
+            showBanner("Failed to toggle schedule. Check server connection.", true);
+          }
         });
         const del = document.createElement("button");
         del.type = "button";
         del.className = "btn-quiet";
         del.textContent = "Delete";
-        del.addEventListener("click", async () => {
-          await fetch("/api/schedules/delete", {
-            method: "POST",
-            headers: apiHeaders(true),
-            body: JSON.stringify({ id: s.id }),
-          });
-          loadSchedules();
+        armConfirm(del, "Delete", "Confirm?", async () => {
+          try {
+            const res = await apiJson("/api/schedules/delete", {
+              method: "POST",
+              headers: apiHeaders(true),
+              body: JSON.stringify({ id: s.id }),
+            });
+            if (res.authFailed) return;
+            if (!res.ok) {
+              showBanner(`Could not delete schedule: ${res.data.error_code || res.status}`, true);
+              return;
+            }
+            showBanner("Schedule deleted.", false);
+            loadSchedules();
+          } catch (_err) {
+            showBanner("Failed to delete schedule. Check server connection.", true);
+          }
         });
         acts.appendChild(tog);
         acts.appendChild(del);
@@ -1928,7 +2072,7 @@
         return;
       }
       const pct = Math.min(100, Math.round((d.peak || 0) * 100));
-      micMeterFill.style.width = `${pct}%`;
+      micMeterFill.style.transform = `scaleX(${Math.max(0, Math.min(1, pct / 100))})`;
       if (micMeterRole) micMeterRole.setAttribute("aria-valuenow", String(pct));
       micLevelText.textContent = `${d.device} — peak ${pct}% (${d.db} dBFS) · ${d.heard_audio ? "audio detected" : "silent"}`;
     } catch (_e) {
@@ -1987,25 +2131,38 @@
       e.preventDefault();
       const title = scheduleTitleInput.value.trim();
       if (!title) return;
-      const resp = await fetch("/api/schedules", {
-        method: "POST",
-        headers: apiHeaders(true),
-        body: JSON.stringify({ title, interval_s: Number(scheduleIntervalSelect.value || 3600), lane: laneSelect ? laneSelect.value : "coding" }),
-      });
-      if (resp.ok) {
-        scheduleTitleInput.value = "";
-        showBanner(`Schedule added: ${title}`, false);
-        loadSchedules();
+      try {
+        const res = await apiJson("/api/schedules", {
+          method: "POST",
+          headers: apiHeaders(true),
+          body: JSON.stringify({ title, interval_s: Number(scheduleIntervalSelect.value || 3600), lane: laneSelect ? laneSelect.value : "coding" }),
+        });
+        if (res.authFailed) return;
+        if (res.ok) {
+          scheduleTitleInput.value = "";
+          showBanner(`Schedule added: ${title}`, false);
+          loadSchedules();
+        } else {
+          showBanner(`Could not add schedule: ${res.data.error_code || res.status}`, true);
+        }
+      } catch (_err) {
+        showBanner("Failed to add schedule. Check server connection.", true);
       }
     });
   }
   if (backupCreateBtn) {
     backupCreateBtn.addEventListener("click", async () => {
-      const resp = await fetch("/api/backup", { method: "POST", headers: apiHeaders(true), body: "{}" });
-      const d = await resp.json();
-      if (d.ok) {
-        showBanner(`Backup created: ${d.name} (${d.files} files)`, false);
-        loadBackups();
+      try {
+        const res = await apiJson("/api/backup", { method: "POST", headers: apiHeaders(true), body: "{}" });
+        if (res.authFailed) return;
+        if (res.ok) {
+          showBanner(`Backup created: ${res.data.name} (${res.data.files} files)`, false);
+          loadBackups();
+        } else {
+          showBanner(`Backup failed: ${res.data.error_code || res.status}`, true);
+        }
+      } catch (_err) {
+        showBanner("Backup failed. Check server connection.", true);
       }
     });
   }
@@ -2017,17 +2174,133 @@
     ttsSaveBtn.addEventListener("click", async () => {
       const voice = ttsVoiceSelect ? ttsVoiceSelect.value : "";
       const rate = ttsRateRange ? Number(ttsRateRange.value) : 0;
-      await fetch("/api/voice/tts", {
-        method: "POST",
-        headers: apiHeaders(true),
-        body: JSON.stringify({ voice, rate }),
-      });
-      speakText("ELORA voice settings updated.");
-      showBanner(`Saved TTS voice: ${voice || "default"} (rate ${rate})`, false);
+      try {
+        const res = await apiJson("/api/voice/tts", {
+          method: "POST",
+          headers: apiHeaders(true),
+          body: JSON.stringify({ voice, rate }),
+        });
+        if (res.authFailed) return;
+        if (!res.ok) {
+          showBanner(`Could not save TTS settings: ${res.data.error_code || res.status}`, true);
+          return;
+        }
+        speakText("ELORA voice settings updated.");
+        showBanner(`Saved TTS voice: ${voice || "default"} (rate ${rate})`, false);
+      } catch (_err) {
+        showBanner("Failed to save TTS settings. Check server connection.", true);
+      }
     });
   }
 
-  // Global Ctrl+K Command Palette
+  // Eyes & Hands UI Automation Elements Inspector
+  const uiaScanBtn = document.getElementById("uia-scan-btn");
+  const uiaTitleInput = document.getElementById("uia-title-input");
+  const uiaTypeSelect = document.getElementById("uia-type-select");
+  const uiaList = document.getElementById("uia-list");
+
+  async function scanUiTree() {
+    if (!uiaList) return;
+    if (!armHands || !armHands.checked) {
+      logAction("Hands are Locked — flip Locked → Armed to inspect UI elements.");
+      showBanner("Hands are Locked — flip Locked → Armed to inspect UI elements.", false);
+      return;
+    }
+    if (uiaScanBtn) uiaScanBtn.disabled = true;
+    clearEl(uiaList);
+    const loading = document.createElement("p");
+    loading.className = "muted-note";
+    loading.textContent = "Scanning UI Automation tree…";
+    uiaList.appendChild(loading);
+    try {
+      const args = { max_elements: 40 };
+      const tVal = uiaTitleInput ? uiaTitleInput.value.trim() : "";
+      const ctVal = uiaTypeSelect ? uiaTypeSelect.value : "";
+      if (tVal) args.title = tVal;
+      if (ctVal) args.control_type = ctVal;
+      const res = await apiJson("/api/action", {
+        method: "POST",
+        headers: apiHeaders(true),
+        body: JSON.stringify({ armed: true, kind: "desktop.ui_tree", args }),
+      });
+      if (res.authFailed) return;
+      clearEl(uiaList);
+      if (!res.ok) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = `UI scan failed: ${res.data.error_code || res.status}. Focus a standard desktop window and retry.`;
+        uiaList.appendChild(p);
+        return;
+      }
+      const elements = res.data.elements || [];
+      if (elements.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No exposed UI Automation controls found (Electron or custom-drawn apps may need screenshot clicks).";
+        uiaList.appendChild(p);
+        return;
+      }
+      const win = res.data.window || {};
+      logAction(`UI tree: ${elements.length} controls in ${win.process || "window"}${res.data.truncated ? " (truncated)" : ""}.`);
+      for (const el of elements) {
+        const row = document.createElement("div");
+        row.className = "uia-row";
+        const info = document.createElement("div");
+        info.className = "uia-row-info";
+        const nm = document.createElement("div");
+        nm.className = "uia-row-name";
+        nm.textContent = el.name || el.automation_id || "(unnamed)";
+        const meta = document.createElement("div");
+        meta.className = "uia-row-meta";
+        const r = el.rect || {};
+        meta.textContent = `${el.control_type || "Control"} · (${r.cx ?? "?"}, ${r.cy ?? "?"})`;
+        info.appendChild(nm);
+        info.appendChild(meta);
+        const acts = document.createElement("div");
+        acts.className = "uia-row-actions";
+        if (el.name || el.automation_id) {
+          const actBtn = document.createElement("button");
+          actBtn.type = "button";
+          actBtn.className = "btn-quiet";
+          actBtn.textContent = "Invoke";
+          actBtn.addEventListener("click", () => {
+            const clickArgs = {
+              name: el.name || el.automation_id,
+              control_type: el.control_type || undefined,
+              prefer_invoke: true,
+              auto_focus: true,
+            };
+            if (win.pid) clickArgs.pid = win.pid;
+            runAction("desktop.click_element", clickArgs);
+          });
+          acts.appendChild(actBtn);
+        }
+        row.appendChild(info);
+        row.appendChild(acts);
+        uiaList.appendChild(row);
+      }
+    } catch (_err) {
+      clearEl(uiaList);
+      const p = document.createElement("p");
+      p.className = "muted-note";
+      p.textContent = "UI scan failed due to network error. Check that the ELORA server is running.";
+      uiaList.appendChild(p);
+    } finally {
+      if (uiaScanBtn) uiaScanBtn.disabled = false;
+    }
+  }
+  if (uiaScanBtn) uiaScanBtn.addEventListener("click", scanUiTree);
+
+  // Auto-grow composer prompt input
+  if (input) {
+    input.addEventListener("input", () => {
+      input.style.height = "auto";
+      input.style.height = `${Math.min(160, input.scrollHeight)}px`;
+    });
+  }
+
+  // Global Ctrl+K Command Palette (accessible listbox, focus trap, return focus)
+  let cmdkReturnFocus = null;
   const COMMANDS = [
     { label: "Go to Deck (Chat & Tools)", hint: "view", run: () => switchView("deck") },
     { label: "Go to Eyes & Hands", hint: "view", run: () => switchView("hands") },
@@ -2036,6 +2309,7 @@
     { label: "Go to Timeline (Events & Schedules)", hint: "view", run: () => switchView("timeline") },
     { label: "Go to Machine (Host, Ops & Vault)", hint: "view", run: () => switchView("machine") },
     { label: "Capture live screen", hint: "action", run: () => { switchView("hands"); captureScreen(); } },
+    { label: "Scan UI Automation elements", hint: "hands", run: () => { switchView("hands"); scanUiTree(); } },
     { label: "Scan PC & Audit shield", hint: "action", run: () => { switchView("machine"); loadObservatory(); loadDefense(); } },
     { label: "Pause / Resume background daemon", hint: "daemon", run: () => toggleDaemonPause() },
     { label: "Clear route cooldowns", hint: "router", run: () => clearCooldowns() },
@@ -2047,15 +2321,31 @@
     { label: "Reset chat thread", hint: "deck", run: () => { switchView("deck"); resetChat(); } },
   ];
 
+  function getCmdkMatches() {
+    const q = cmdkInput ? cmdkInput.value.trim().toLowerCase() : "";
+    return COMMANDS.filter((c) => !q || c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
+  }
+
   function renderCmdk() {
     if (!cmdkList || !cmdkInput) return;
-    const q = cmdkInput.value.trim().toLowerCase();
-    const matches = COMMANDS.filter((c) => !q || c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
+    cmdkList.setAttribute("role", "listbox");
+    const matches = getCmdkMatches();
     if (cmdkIndex >= matches.length) cmdkIndex = 0;
     clearEl(cmdkList);
+    if (matches.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "cmdk-empty";
+      empty.textContent = "No matching commands.";
+      cmdkList.appendChild(empty);
+      cmdkInput.removeAttribute("aria-activedescendant");
+      return;
+    }
     matches.forEach((cmd, idx) => {
       const btn = document.createElement("button");
       btn.type = "button";
+      btn.id = `cmdk-opt-${idx}`;
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", idx === cmdkIndex ? "true" : "false");
       btn.className = `cmdk-item${idx === cmdkIndex ? " is-active" : ""}`;
       const lbl = document.createElement("span");
       lbl.textContent = cmd.label;
@@ -2064,16 +2354,26 @@
       hint.textContent = cmd.hint;
       btn.appendChild(lbl);
       btn.appendChild(hint);
+      btn.addEventListener("mouseenter", () => {
+        cmdkIndex = idx;
+        renderCmdk();
+      });
       btn.addEventListener("click", () => {
         closeCmdk();
         cmd.run();
       });
       cmdkList.appendChild(btn);
     });
+    cmdkInput.setAttribute("aria-activedescendant", `cmdk-opt-${cmdkIndex}`);
+    const activeEl = cmdkList.children[cmdkIndex];
+    if (activeEl && typeof activeEl.scrollIntoView === "function") {
+      activeEl.scrollIntoView({ block: "nearest" });
+    }
   }
 
   function openCmdk() {
     if (!cmdkBackdrop || !cmdkInput) return;
+    cmdkReturnFocus = document.activeElement;
     cmdkBackdrop.classList.remove("is-hidden");
     cmdkInput.value = "";
     cmdkIndex = 0;
@@ -2083,6 +2383,10 @@
 
   function closeCmdk() {
     if (cmdkBackdrop) cmdkBackdrop.classList.add("is-hidden");
+    if (cmdkReturnFocus && typeof cmdkReturnFocus.focus === "function") {
+      cmdkReturnFocus.focus();
+      cmdkReturnFocus = null;
+    }
   }
 
   if (cmdkBtn) cmdkBtn.addEventListener("click", openCmdk);
@@ -2090,12 +2394,25 @@
     cmdkBackdrop.addEventListener("click", (e) => {
       if (e.target === cmdkBackdrop) closeCmdk();
     });
+    cmdkBackdrop.addEventListener("keydown", (e) => {
+      if (e.key !== "Tab") return;
+      const focusable = Array.from(cmdkBackdrop.querySelectorAll("input, button")).filter((el) => !el.disabled);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    });
   }
   if (cmdkInput) {
     cmdkInput.addEventListener("input", () => { cmdkIndex = 0; renderCmdk(); });
     cmdkInput.addEventListener("keydown", (e) => {
-      const q = cmdkInput.value.trim().toLowerCase();
-      const matches = COMMANDS.filter((c) => !q || c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
+      const matches = getCmdkMatches();
       if (e.key === "ArrowDown") {
         e.preventDefault();
         cmdkIndex = (cmdkIndex + 1) % Math.max(1, matches.length);
@@ -2112,6 +2429,7 @@
           chosen.run();
         }
       } else if (e.key === "Escape") {
+        e.preventDefault();
         closeCmdk();
       }
     });
@@ -2126,6 +2444,8 @@
     }
   });
 
+  const initialHash = (window.location.hash || "").replace(/^#/, "");
+  if (initialHash && views[initialHash]) switchView(initialHash);
   loadProject();
   loadDaemonPause();
   populateTtsVoices();

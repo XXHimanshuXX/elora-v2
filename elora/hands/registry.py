@@ -584,7 +584,7 @@ def build_default_registry() -> HandRegistry:
                 required_args=("name",),
                 schema={
                     "name": "desktop.click_element",
-                    "description": "Find a named UI Automation element in the foreground or target window and click its center (yields on physical mouse move).",
+                    "description": "Find a named UI Automation element, prefer direct UIA Invoke/Toggle/SelectionItem, or focus and verify ownership before clicking its center. User-move override is always enforced.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -595,7 +595,8 @@ def build_default_registry() -> HandRegistry:
                             "exact": {"type": "boolean"},
                             "button": {"type": "string", "enum": ["left", "right"]},
                             "double": {"type": "boolean"},
-                            "abort_on_user_move": {"type": "boolean"},
+                            "prefer_invoke": {"type": "boolean"},
+                            "auto_focus": {"type": "boolean"},
                         },
                         "required": ["name"],
                         "additionalProperties": False,

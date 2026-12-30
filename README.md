@@ -4,7 +4,7 @@ Local-first, zero-dependency (Python stdlib) autonomous AI orchestrator and desk
 
 ELORA routes chat and tool-calling tasks across configured free OpenAI-compatible model gateways using live ledger-based health scoring, persists memory and goal state as plain files, exposes a hardened loopback web UI (`127.0.0.1:8765`), and runs a background daemon with continuous perception, wake-word voice listening, self-healing, packaging/deploy, and a rubric judge gate.
 
-> **Status & honesty note:** ELORA is an actively built personal system (tracked in [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md)). All modules listed below are implemented and covered by **287 unit tests (`2` skipped)** plus live local checks. Free-tier upstream model reliability fluctuates, live human-spoken wake-word accuracy has not yet been proven with recorded speech, and a multi-day unattended soak run is still open.
+> **Status & honesty note:** ELORA is an actively built personal system (tracked in [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md)). All modules listed below are implemented and covered by **303 unit tests (`2` skipped)** plus live local checks. Free-tier upstream model reliability fluctuates, live human-spoken wake-word accuracy has not yet been proven with recorded speech, and a multi-day unattended soak run is still open.
 
 ---
 
@@ -44,12 +44,14 @@ Open `http://127.0.0.1:8765` in a local browser. Static assets are served straig
 
 ## Web UI (`127.0.0.1:8765`)
 
-Four views in a single loopback page:
+Six views in a single loopback page (`Deck`, `Eyes & Hands`, `Brain`, `Shipyard`, `Timeline`, `Machine`):
 
-1. **Deck** — Multi-turn chat with saved history sidebar, lane/model picker (`Auto (failover)` or pinned target), **`Tools`** toggle (default ON — runs real tool-calling `agent_mode` and renders inline `tool_calls` trace chips + `0–10` rubric score), `Stealth` (no-memory) toggle, `Speak` TTS reply toggle, selectable `Input mic` dropdown, and one-shot `Listen` button.
-2. **Eyes & Hands** — Live PNG screen capture (`2560×1440` tested), click-to-act canvas (refused until flipped from **Locked** to **Armed**), app launch, text/key injection, and open-window focus controls.
-3. **Brain** — Live route matrix showing all 17 configured targets across 4 lanes with real `memory/ledger.jsonl` reliability (`ok%`, `ok/total`, average latency) and `LIVE` / `COOLDOWN` / `DEGRADED` status. Refreshes automatically after every chat turn.
-4. **Machine** —
+1. **Deck** — Multi-turn streaming chat with saved history sidebar, lane/model picker (`Auto (failover)` or pinned target), **`Tools`** toggle (default ON — runs real tool-calling `agent_mode` and renders inline `tool_calls` trace chips + `0–10` rubric score), `Stealth` (no-memory) toggle, `Speak` TTS reply toggle, selectable `Input mic` dropdown, file attach, and one-shot `Listen` button.
+2. **Eyes & Hands** — Live PNG screen capture (`2560×1440` tested), click-to-act canvas (refused until flipped from **Locked** to **Armed**), **UI Elements** inspector (`desktop.ui_tree` + `desktop.click_element` with UIA `InvokePattern`/Toggle/SelectionItem priority, `WindowFromPoint` occlusion check, and non-LLM-disableable mouse-move override), app launch, text/key injection, and open-window focus controls.
+3. **Brain** — Live route matrix showing all 17 configured targets across 4 lanes with real `memory/ledger.jsonl` reliability (`ok%`, `ok/total`, average latency), cooldown clear, and API key presence matrix.
+4. **Shipyard** — Approvals inbox, builds & deployments (`pack`/`deploy`/`rollback` with inline confirmation), and self-extension candidates.
+5. **Timeline** — Live unified event stream, recurring schedules & watchers, connectors status, and zip + SHA-256 backups.
+6. **Machine** —
    - **ELORA anatomy** (reads real `state/authority.json` mode rather than hardcoded defaults)
    - **Resources & defense** (RAM, `C:`/`D:` free space, Defender/firewall posture, `Audit shield` check names + unrestricted warning note)
    - **Top RAM processes** & **Listening ports** (PID-resolved process names)
@@ -91,7 +93,7 @@ elora/
   chats.py               Persistent saved chat history under memory/chats/
   hands/                 22 lazy-loaded tools in 7 groups
 ui/                      Static HTML/CSS/JS frontend + self-hosted fonts (no build step)
-tests/                   300 unittest cases (2 skipped)
+tests/                   303 unittest cases (2 skipped)
 ```
 
 ### Registered Hands (22 tools / 7 groups)
@@ -103,7 +105,7 @@ tests/                   300 unittest cases (2 skipped)
 | `tests` | `tests.run` (approval_required) |
 | `shell` | `shell.run` (high, audited), `python.exec` (high, audited) |
 | `web` | `web.fetch` (medium), `web.request` (medium) |
-| `desktop` | `desktop.windows`, `desktop.open_app`, `desktop.open_url`, `desktop.focus`, `desktop.click`, `desktop.ui_tree`, `desktop.click_element`, `desktop.type`, `desktop.key`, `desktop.capture` (all medium; physical mouse-move override guard) |
+| `desktop` | `desktop.windows`, `desktop.open_app`, `desktop.open_url`, `desktop.focus`, `desktop.click`, `desktop.ui_tree`, `desktop.click_element`, `desktop.type`, `desktop.key`, `desktop.capture` (all medium; audited in `state/actions.jsonl`; mouse-move/input override enforced on click/click_element/type/key) |
 | `voice` | `voice.speak` (low) |
 
 Integrated self-extension modules under `tmp/candidates/*.state.json` (status `integrated`) are auto-registered by `HandRegistry.load_integrated()`.
@@ -217,4 +219,4 @@ All `/api/*` endpoints require `X-Elora-Client: ui` and the per-launch `X-Elora-
 python -B -m unittest discover -s tests -v
 ```
 
-Latest verified run: **`300` tests OK (`2` skipped)** on Python 3.14 (Windows). See [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md) for the slice-by-slice progress log and completion gate.
+Latest verified run: **`303` tests OK (`2` skipped)** on Python 3.14 (Windows). See [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md) for the slice-by-slice progress log and completion gate.
