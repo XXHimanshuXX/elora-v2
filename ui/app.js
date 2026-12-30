@@ -858,7 +858,7 @@
   function speakText(text) {
     const clean = String(text || "").slice(0, 2000);
     if (!clean.trim()) return;
-    fetch("/api/voice/speak", {
+    authFetch("/api/voice/speak", {
       method: "POST",
       headers: apiHeaders(true),
       body: JSON.stringify({ text: clean }),
@@ -950,7 +950,7 @@
       }
       captureWidth = meta.width || 0;
       captureHeight = meta.height || 0;
-      const imgResp = await fetch("/api/screen/latest", { method: "GET", headers: apiHeaders(false) });
+      const imgResp = await authFetch("/api/screen/latest", { method: "GET", headers: apiHeaders(false) });
       if (!imgResp.ok) {
         logAction(`Image load failed: ${imgResp.status}`);
         return;
@@ -1350,7 +1350,7 @@
           const top = document.createElement("div");
           top.className = "ops-row-top";
           const slugEl = document.createElement("span");
-          slugEl.textContent = `${n.slug}.md · ${n.size_bytes}B`;
+          slugEl.textContent = `${n.slug}.md · ${fmtNum.format(n.size_bytes || 0)} B`;
           const del = document.createElement("button");
           del.type = "button";
           del.className = "btn-quiet mem-delete-btn";
@@ -2044,7 +2044,7 @@
         row.className = "ops-row";
         const top = document.createElement("div");
         top.className = "ops-row-top";
-        top.textContent = `${b.name} · ${Math.round((b.size_bytes || 0) / 1024)} KB`;
+        top.textContent = `${b.name} · ${fmtNum.format(Math.round((b.size_bytes || 0) / 1024))} KB`;
         row.appendChild(top);
         backupsList.appendChild(row);
       }

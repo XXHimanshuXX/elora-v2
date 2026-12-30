@@ -2738,6 +2738,15 @@ select option {
   font-variant-numeric: tabular-nums;
 }
 
+.mic-meter-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 600px) {
   .btn-cmdk kbd,
   .project-pill {

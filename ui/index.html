@@ -500,7 +500,7 @@
                 </div>
                 <div id="ops-badges" class="chip-row" aria-label="Runtime status"></div>
                 <form id="goal-form" class="inline-row ops-goal-form" autocomplete="off">
-                  <input id="goal-input" type="text" class="text-input" placeholder="Queue an autonomous goal for the background daemon…" aria-label="New daemon goal">
+                  <input id="goal-input" name="goal-title" type="text" class="text-input" autocomplete="off" placeholder="Queue an autonomous goal for the background daemon…" aria-label="New daemon goal">
                   <button type="submit" id="goal-add-btn" class="btn-subtle">Queue goal</button>
                 </form>
                 <div class="ops-columns">
@@ -524,12 +524,12 @@
                   <button type="button" id="memory-refresh-btn" class="btn-subtle">Refresh</button>
                 </div>
                 <form id="memory-search-form" class="inline-row memory-row" autocomplete="off">
-                  <input id="memory-search-input" type="text" class="text-input" placeholder="Search notes, decisions, and lessons…" aria-label="Search memory vault">
+                  <input id="memory-search-input" name="memory-query" type="text" class="text-input" autocomplete="off" spellcheck="false" placeholder="Search notes, decisions, and lessons…" aria-label="Search memory vault">
                   <button type="submit" class="btn-subtle">Search</button>
                 </form>
                 <form id="memory-add-form" class="memory-add-form" autocomplete="off">
-                  <input id="memory-topic-input" type="text" class="text-input" placeholder="Note topic (e.g. pc-hardware)" aria-label="Note topic" required>
-                  <textarea id="memory-content-input" rows="2" class="text-input memory-textarea" placeholder="Durable fact, preference, or decision…" aria-label="Note content" required></textarea>
+                  <input id="memory-topic-input" name="memory-topic" type="text" class="text-input" autocomplete="off" spellcheck="false" placeholder="Note topic (e.g. pc-hardware)…" aria-label="Note topic" required>
+                  <textarea id="memory-content-input" name="memory-content" rows="2" class="text-input memory-textarea" placeholder="Durable fact, preference, or decision…" aria-label="Note content" required></textarea>
                   <div class="memory-add-actions">
                     <button type="submit" class="btn-subtle">Save note</button>
                   </div>
@@ -549,16 +549,17 @@
                   <div class="mic-meter-track" role="meter" aria-label="Microphone peak level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="mic-meter-role">
                     <div class="mic-meter-fill" id="mic-meter-fill"></div>
                   </div>
+                  <div class="mic-meter-ticks" aria-hidden="true"><span>-60</span><span>-36</span><span>-18</span><span>-6</span><span>0 dBFS</span></div>
                   <span id="mic-level-text" class="muted-note">Press Test mic level while speaking into your headset.</span>
                 </div>
                 <div class="voice-controls-row">
                   <div class="toolbar-field voice-field">
                     <label class="field-label" for="tts-voice-select">TTS voice</label>
-                    <select id="tts-voice-select" class="select-input"><option value="">Default</option></select>
+                    <select id="tts-voice-select" name="tts-voice" autocomplete="off" class="select-input"><option value="">System default</option></select>
                   </div>
                   <div class="toolbar-field voice-field">
                     <label class="field-label" for="tts-rate-range">Rate (<span id="tts-rate-val">0</span>)</label>
-                    <input id="tts-rate-range" type="range" min="-5" max="5" step="1" value="0">
+                    <input id="tts-rate-range" name="tts-rate" type="range" min="-5" max="5" step="1" value="0">
                   </div>
                   <button type="button" id="tts-save-btn" class="btn-subtle">Save &amp; test</button>
                 </div>
