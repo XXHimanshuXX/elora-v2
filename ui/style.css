@@ -2780,6 +2780,498 @@ select option {
   }
 }
 
+/* ---------- Bioluminescent Neural Observatory Redesign Layer ---------- */
+
+:root {
+  accent-color: #36e2b4;
+
+  --bg: #05070a;
+  --rail: #040508;
+  --surface: #0b1017;
+  --surface-2: #111824;
+  --surface-3: #182130;
+  --inset: #070a0f;
+
+  --line: rgba(202, 224, 245, 0.08);
+  --line-strong: rgba(202, 224, 245, 0.16);
+
+  --text: #f0f4f8;
+  --soft: #b6c2d4;
+  --dim: #8896ab;
+
+  --accent: #36e2b4;
+  --accent-bright: #6cf0cb;
+  --accent-ink: #041913;
+  --accent-soft: rgba(54, 226, 180, 0.11);
+  --accent-line: rgba(54, 226, 180, 0.42);
+
+  --aura: #6ea8fe;
+  --aura-soft: rgba(110, 168, 254, 0.12);
+  --aura-line: rgba(110, 168, 254, 0.42);
+
+  --ok: #36e2b4;
+  --ok-soft: rgba(54, 226, 180, 0.11);
+  --ok-line: rgba(54, 226, 180, 0.36);
+
+  --warn: #f0be59;
+  --warn-soft: rgba(240, 190, 89, 0.12);
+  --warn-line: rgba(240, 190, 89, 0.38);
+
+  --err: #ff6b70;
+  --err-soft: rgba(255, 107, 112, 0.11);
+  --err-line: rgba(255, 107, 112, 0.44);
+
+  --focus: #6ea8fe;
+}
+
+body {
+  background:
+    radial-gradient(900px 520px at 62% -12%, rgba(54, 226, 180, 0.075), transparent 64%),
+    radial-gradient(760px 480px at 18% 108%, rgba(110, 168, 254, 0.065), transparent 66%),
+    var(--bg);
+}
+
+/* Rail & Brand */
+.rail {
+  background: var(--rail);
+  border-right: 1px solid var(--line);
+}
+
+.brand-name {
+  font-family: var(--font);
+  font-weight: 800;
+  font-size: 1.05rem;
+  letter-spacing: 0.16em;
+  color: var(--text);
+}
+
+.status-dot {
+  background: var(--accent);
+  box-shadow: 0 0 10px rgba(54, 226, 180, 0.65);
+}
+
+.view-tab.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-bright);
+}
+
+.view-tab.is-active .tab-icon {
+  stroke: var(--accent-bright);
+}
+
+/* Calm surfaces (less box-soup) */
+.plate {
+  background: linear-gradient(180deg, rgba(17, 24, 36, 0.62), rgba(11, 16, 23, 0.88));
+  border-color: var(--line);
+  box-shadow: none;
+}
+
+.deck-shell.is-history-collapsed .history-rail {
+  display: none;
+}
+
+.deck-shell.is-history-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Living Presence Stage */
+.presence-stage {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 28px;
+  max-width: 920px;
+  width: 100%;
+  margin: auto;
+  padding: 28px 24px 20px;
+}
+
+.presence-top {
+  display: flex;
+  align-items: center;
+  gap: 32px;
+}
+
+.presence-orb-wrap {
+  position: relative;
+  flex: 0 0 176px;
+  width: 176px;
+  height: 176px;
+  display: grid;
+  place-items: center;
+}
+
+.presence-orb-svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.orb-ring {
+  fill: none;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.orb-ring-outer {
+  stroke: rgba(54, 226, 180, 0.22);
+  stroke-width: 1.2;
+  stroke-dasharray: 18 12;
+  animation: orb-spin 22s linear infinite;
+}
+
+.orb-ring-mid {
+  stroke: rgba(110, 168, 254, 0.34);
+  stroke-width: 1.4;
+  stroke-dasharray: 46 22;
+  animation: orb-spin-rev 14s linear infinite;
+}
+
+.orb-ring-wave {
+  stroke: rgba(54, 226, 180, 0.55);
+  stroke-width: 1.6;
+  animation: orb-breathe 4.8s ease-in-out infinite;
+}
+
+.orb-core-glow {
+  fill: rgba(54, 226, 180, 0.16);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: orb-breathe 4.8s ease-in-out infinite;
+}
+
+.orb-core {
+  fill: var(--accent);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: orb-core-pulse 4.8s ease-in-out infinite;
+}
+
+.presence-orb-wrap.is-thinking .orb-ring-mid,
+.presence-orb-wrap.is-listening .orb-ring-mid {
+  stroke: var(--aura);
+  animation-duration: 3.6s;
+}
+
+.presence-orb-wrap.is-thinking .orb-core,
+.presence-orb-wrap.is-listening .orb-core {
+  fill: var(--aura);
+}
+
+.presence-orb-wrap.is-armed .orb-ring-outer,
+.presence-orb-wrap.is-armed .orb-ring-wave {
+  stroke: var(--err);
+}
+
+.presence-orb-wrap.is-armed .orb-core-glow {
+  fill: rgba(255, 107, 112, 0.2);
+}
+
+.presence-orb-wrap.is-armed .orb-core {
+  fill: var(--err);
+}
+
+.presence-orb-wrap.is-offline .orb-core {
+  fill: var(--dim);
+  animation: none;
+}
+
+@keyframes orb-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes orb-spin-rev {
+  to { transform: rotate(-360deg); }
+}
+
+@keyframes orb-breathe {
+  0%, 100% { transform: scale(0.95); opacity: 0.72; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+
+@keyframes orb-core-pulse {
+  0%, 100% { transform: scale(0.92); opacity: 0.9; }
+  50% { transform: scale(1.08); opacity: 1; }
+}
+
+.presence-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.presence-kicker {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-bright);
+  margin-bottom: 8px;
+}
+
+.presence-title {
+  margin: 0;
+  font-size: clamp(2.1rem, 4.2vw, 3.1rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  color: var(--text);
+}
+
+.presence-sub {
+  margin: 12px 0 0;
+  max-width: 56ch;
+  font-size: 0.98rem;
+  line-height: 1.6;
+  color: var(--soft);
+}
+
+/* Open Baseline Vital Signs (zero boxes!) */
+.vitals-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20px;
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.vital-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.vital-label {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.vital-value {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vital-note {
+  font-size: 0.78rem;
+  color: var(--soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Minimal capability triggers */
+.presence-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.presence-action {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 13px 16px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--accent-line);
+  border-radius: 10px;
+  background: rgba(17, 24, 36, 0.45);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms var(--ease), background-color 160ms var(--ease);
+}
+
+.presence-action:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.pa-title {
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.pa-sub {
+  font-size: 0.78rem;
+  color: var(--dim);
+}
+
+/* Brain native reliability meter */
+.route-meter {
+  width: 100%;
+  height: 5px;
+  margin: 8px 0 4px;
+  border: none;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(202, 224, 245, 0.08);
+  appearance: none;
+}
+
+.route-meter::-webkit-progress-bar {
+  background: rgba(202, 224, 245, 0.08);
+  border-radius: 999px;
+}
+
+.route-meter::-webkit-progress-value {
+  background: var(--warn);
+  border-radius: 999px;
+}
+
+.route-meter.is-good::-webkit-progress-value {
+  background: var(--accent);
+}
+
+.route-meter.is-bad::-webkit-progress-value {
+  background: var(--err);
+}
+
+/* Forge / Shipyard top pipeline accents */
+#view-shipyard .ops-panel:first-child {
+  border-top: 2px solid var(--aura);
+}
+
+#view-shipyard .ops-columns section:first-child {
+  border-top: 2px solid var(--accent);
+}
+
+#view-shipyard .ops-columns section:last-child {
+  border-top: 2px solid var(--warn);
+}
+
+/* Life Log / Timeline glowing spine */
+#events-list {
+  position: relative;
+  border-left: 2px solid rgba(54, 226, 180, 0.25);
+  padding-left: 18px;
+}
+
+#events-list .ops-row {
+  position: relative;
+}
+
+#events-list .ops-row::before {
+  content: "";
+  position: absolute;
+  left: -24px;
+  top: 16px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(54, 226, 180, 0.6);
+}
+
+/* Senses cinema viewfinder & unmistakable Armed halo */
+.screen-stage {
+  border: 1px solid var(--line-strong);
+  background: #030406;
+}
+
+.screen-stage.is-armed {
+  border-color: var(--err);
+  box-shadow: 0 0 0 1px var(--err-line), 0 0 24px rgba(255, 107, 112, 0.18);
+}
+
+/* Primary action buttons match jade identity */
+.btn-primary,
+.btn-send {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.btn-primary:hover,
+.btn-send:hover:not(:disabled) {
+  background: var(--accent-bright);
+  border-color: var(--accent-bright);
+}
+
+.send-orb {
+  background: rgba(4, 25, 19, 0.16);
+}
+
+.switch-chip input:checked ~ .switch-dot {
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(54, 226, 180, 0.6);
+}
+
+.arm-chip.is-armed {
+  border-color: var(--err-line);
+  background: var(--err-soft);
+  color: var(--err);
+}
+
+.arm-chip.is-armed .switch-dot {
+  background: var(--err);
+  box-shadow: 0 0 10px rgba(255, 107, 112, 0.7);
+}
+
+/* Mobile Presence Stage */
+@media (max-width: 720px) {
+  .deck-body {
+    overflow-y: auto;
+    min-height: 0;
+    justify-content: flex-start;
+  }
+  .presence-top {
+    flex-direction: column;
+    text-align: center;
+    gap: 12px;
+  }
+  .presence-orb-wrap {
+    flex: 0 0 112px;
+    width: 112px;
+    height: 112px;
+  }
+  .vitals-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 12px 0;
+  }
+  .presence-actions {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .presence-stage {
+    justify-content: flex-start;
+    margin: 0 auto;
+    padding: 14px 12px 18px;
+    gap: 14px;
+  }
+  .topbar-view {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .topbar-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .deck-toolbar {
+    gap: 6px 8px;
+    padding: 8px 10px;
+  }
+  .deck-toolbar .toolbar-mic {
+    display: none;
+  }
+}
+
 /* ---------- Reduced motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {

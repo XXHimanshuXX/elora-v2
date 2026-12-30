@@ -72,8 +72,24 @@ def collect_events(
     for a in _read_jsonl(sd / "actions.jsonl", 40):
         rc = a.get("returncode")
         cap = a.get("capability") or "action"
+        if isinstance(rc, int):
+            ok = rc == 0
+            title = f"{cap} (rc={rc}, {a.get('elapsed_ms', 0)}ms)"
+        else:
+            ok = bool(a.get("ok"))
+            status_lbl = "ok" if ok else str(a.get("error_code") or "err")
+            title = f"{cap} ({status_lbl})"
         detail = a.get("command") or a.get("code") or a.get("url") or ""
-        _add("action", a.get("ts"), f"{cap} (rc={rc}, {a.get('elapsed_ms', 0)}ms)", str(detail), "ok" if rc == 0 else "err")
+        if not detail:
+            if cap == "desktop.ui_tree":
+                cnt = a.get("count")
+                cnt_txt = f" · {cnt} controls" if isinstance(cnt, int) else ""
+                detail = f"{a.get('title') or 'Foreground window'}{cnt_txt}"
+            elif a.get("name") or a.get("target") or a.get("key"):
+                detail = str(a.get("name") or a.get("target") or a.get("key"))
+            elif isinstance(a.get("chars"), int):
+                detail = f"Typed {a['chars']} chars"
+        _add("action", a.get("ts"), title, str(detail), "ok" if ok else "err")
 
     for e in _read_jsonl(sd / "episodes.jsonl", 40):
         st = e.get("status")

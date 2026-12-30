@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0a0c11">
+  <meta name="theme-color" content="#05070a">
   <meta name="elora-token" content="__ELORA_TOKEN__">
   <title>ELORA</title>
   <link rel="preload" as="font" href="/fonts/manrope.woff2" type="font/woff2" crossorigin>
@@ -23,28 +23,28 @@
 
       <nav class="view-tabs" aria-label="Workspace view" role="tablist" aria-orientation="vertical">
         <button type="button" class="view-tab is-active" data-view="deck" role="tab" id="tab-deck" aria-selected="true" aria-controls="view-deck">
-          <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 7l5 5-5 5M12 17h7"/></svg>
-          <span class="tab-label">Deck</span>
+          <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.6"/></svg>
+          <span class="tab-label">Presence</span>
         </button>
         <button type="button" class="view-tab" data-view="hands" role="tab" id="tab-hands" aria-selected="false" aria-controls="view-hands" tabindex="-1">
           <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.6"/></svg>
-          <span class="tab-label">Eyes &amp; Hands</span>
+          <span class="tab-label">Senses</span>
         </button>
         <button type="button" class="view-tab" data-view="brain" role="tab" id="tab-brain" aria-selected="false" aria-controls="view-brain" tabindex="-1">
           <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="6" cy="5.5" r="2.2"/><circle cx="18" cy="9" r="2.2"/><circle cx="10" cy="18.5" r="2.2"/><path d="M8.1 6.2l7.8 2M16.6 11l-5 5.8M8.2 17.2L6.8 7.7"/></svg>
-          <span class="tab-label">Brain</span>
+          <span class="tab-label">Mind</span>
         </button>
         <button type="button" class="view-tab" data-view="shipyard" role="tab" id="tab-shipyard" aria-selected="false" aria-controls="view-shipyard" tabindex="-1">
           <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
-          <span class="tab-label">Shipyard</span>
+          <span class="tab-label">Forge</span>
         </button>
         <button type="button" class="view-tab" data-view="timeline" role="tab" id="tab-timeline" aria-selected="false" aria-controls="view-timeline" tabindex="-1">
           <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
-          <span class="tab-label">Timeline</span>
+          <span class="tab-label">Life Log</span>
         </button>
         <button type="button" class="view-tab" data-view="machine" role="tab" id="tab-machine" aria-selected="false" aria-controls="view-machine" tabindex="-1">
           <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4" rx="0.5"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg>
-          <span class="tab-label">Machine</span>
+          <span class="tab-label">System</span>
         </button>
       </nav>
     </header>
@@ -52,7 +52,7 @@
     <div class="stage-col">
       <div class="topbar">
         <div class="topbar-left">
-          <h1 class="topbar-view" id="topbar-view">Deck</h1>
+          <h1 class="topbar-view" id="topbar-view">Presence</h1>
           <span class="project-pill is-hidden" id="project-pill" title="Active repository context"></span>
         </div>
         <div class="topbar-right">
@@ -69,24 +69,24 @@
       </div>
 
       <main id="main-content" class="workspace" tabindex="-1">
-        <!-- VIEW 1: DECK (HISTORY + CHAT + MODEL PICKER + ROUTE TRACE) -->
+        <!-- VIEW 1: PRESENCE (LIVING CORE + VITAL SIGNS + DIRECT CHANNEL) -->
         <section id="view-deck" class="view is-active" role="tabpanel" aria-labelledby="tab-deck">
-          <div class="deck-shell">
-            <aside id="history-rail" class="history-rail" aria-label="Saved chats">
+          <div class="deck-shell is-history-collapsed">
+            <aside id="history-rail" class="history-rail" aria-label="Saved sessions">
               <div class="rail-head">
-                <h2 class="rail-heading">History</h2>
-                <button type="button" id="history-new-btn" class="btn-quiet">New chat</button>
+                <h2 class="rail-heading">Sessions</h2>
+                <button type="button" id="history-new-btn" class="btn-quiet">New</button>
               </div>
               <div id="history-list" class="history-list">
-                <p class="muted-note">No saved chats yet.</p>
+                <p class="muted-note">No saved sessions yet.</p>
               </div>
             </aside>
 
             <div class="plate deck-panel">
-              <div class="deck-toolbar" role="group" aria-label="Chat settings">
-                <button type="button" id="history-toggle-btn" class="btn-quiet btn-history" title="Toggle chat history" aria-expanded="true" aria-controls="history-rail">
+              <div class="deck-toolbar" role="group" aria-label="Channel controls">
+                <button type="button" id="history-toggle-btn" class="btn-quiet btn-history" title="Toggle session history" aria-expanded="false" aria-controls="history-rail">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14"/></svg>
-                  <span>History</span>
+                  <span>Sessions</span>
                 </button>
                 <div class="toolbar-field">
                   <label class="field-label" for="lane-select">Lane</label>
@@ -103,55 +103,84 @@
                     <option value="">Auto (failover)</option>
                   </select>
                 </div>
-                <label class="switch-chip" for="agent-mode" title="Allow ELORA to call registered tools (files, shell, Python, system, desktop, web, voice) during chat">
+                <label class="switch-chip" for="agent-mode" title="Allow ELORA to call registered tools (files, shell, Python, system, desktop, web, voice)">
                   <input type="checkbox" id="agent-mode" checked>
                   <span class="switch-dot" aria-hidden="true"></span>
                   <span>Tools</span>
                 </label>
-                <label class="switch-chip" for="no-memory" title="Do not load or save conversation history for this chat">
+                <label class="switch-chip" for="no-memory" title="Do not load or save memory for this thread">
                   <input type="checkbox" id="no-memory">
                   <span class="switch-dot" aria-hidden="true"></span>
                   <span>Stealth</span>
                 </label>
-                <label class="switch-chip" for="voice-reply" title="Speak every ELORA reply out loud">
+                <label class="switch-chip" for="voice-reply" title="Speak replies aloud using ELORA's voice">
                   <input type="checkbox" id="voice-reply">
                   <span class="switch-dot" aria-hidden="true"></span>
-                  <span>Speak</span>
+                  <span>Voice out</span>
                 </label>
                 <div class="toolbar-field toolbar-mic">
-                  <label class="field-label" for="mic-select">Input mic</label>
-                  <select id="mic-select" class="select-input" title="Microphone used by Listen">
+                  <label class="field-label" for="mic-select">Mic</label>
+                  <select id="mic-select" class="select-input" title="Microphone used for listening">
                     <option value="">System default</option>
                   </select>
                 </div>
-                <button type="button" id="new-chat-btn" class="btn-quiet" title="Start a fresh chat thread">Reset</button>
+                <button type="button" id="new-chat-btn" class="btn-quiet" title="Clear active channel">Reset</button>
               </div>
 
               <div class="deck-body">
-                <div id="hero" class="hero">
-                  <h2 class="hero-title">Command Deck</h2>
-                  <p class="hero-copy">Keep <strong>Tools</strong> on to run shell, Python, file, system, and desktop actions inline. Pin a reliable route in <strong>Brain</strong>, inspect ports and shield posture in <strong>Machine</strong>.</p>
-                  <div class="starter-row" role="group" aria-label="Suggested moves">
-                    <button type="button" class="starter" data-lane="fast" data-prompt="Check current free RAM and disk space on this PC using system.observe, then report the exact numbers.">
-                      <span class="starter-text">
-                        <span class="starter-title">Live host check</span>
-                        <span class="starter-sub">Verify RAM and disks via tool call</span>
-                      </span>
-                      <svg class="icon starter-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                <div id="hero" class="presence-stage">
+                  <div class="presence-top">
+                    <div class="presence-orb-wrap" id="presence-orb" aria-hidden="true">
+                      <svg class="presence-orb-svg" viewBox="0 0 220 220" focusable="false">
+                        <circle class="orb-ring orb-ring-outer" cx="110" cy="110" r="96"/>
+                        <circle class="orb-ring orb-ring-mid" cx="110" cy="110" r="74"/>
+                        <circle class="orb-ring orb-ring-wave" cx="110" cy="110" r="54"/>
+                        <circle class="orb-core-glow" cx="110" cy="110" r="40"/>
+                        <circle class="orb-core" cx="110" cy="110" r="24"/>
+                      </svg>
+                    </div>
+                    <div class="presence-copy">
+                      <span class="presence-kicker" id="presence-state">Standby · Autonomous runtime</span>
+                      <h2 class="presence-title" translate="no">ELORA</h2>
+                      <p class="presence-sub">An autonomous virtual being living on your PC — perceives continuously, learns from every goal, operates Windows under your lock, and speaks with her own evolving voice.</p>
+                    </div>
+                  </div>
+
+                  <div class="vitals-strip" role="region" aria-label="Live vital signs">
+                    <div class="vital-item">
+                      <span class="vital-label">Autonomy</span>
+                      <span class="vital-value" id="vital-autonomy">—</span>
+                      <span class="vital-note" id="vital-autonomy-note">Daemon status</span>
+                    </div>
+                    <div class="vital-item">
+                      <span class="vital-label">Self-training</span>
+                      <span class="vital-value" id="vital-training">—</span>
+                      <span class="vital-note" id="vital-training-note">Consolidated lessons</span>
+                    </div>
+                    <div class="vital-item">
+                      <span class="vital-label">Voice</span>
+                      <span class="vital-value" id="vital-voice">—</span>
+                      <span class="vital-note" id="vital-voice-note">Independent audio presence</span>
+                    </div>
+                    <div class="vital-item">
+                      <span class="vital-label">Host body</span>
+                      <span class="vital-value" id="vital-body">—</span>
+                      <span class="vital-note" id="vital-body-note">Free RAM &amp; storage</span>
+                    </div>
+                  </div>
+
+                  <div class="presence-actions" role="group" aria-label="Direct capabilities">
+                    <button type="button" class="presence-action" data-view-jump="voice">
+                      <span class="pa-title">Voice lab</span>
+                      <span class="pa-sub">dBFS meter &amp; voice synthesis</span>
                     </button>
-                    <button type="button" class="starter" data-view-jump="hands">
-                      <span class="starter-text">
-                        <span class="starter-title">Eyes &amp; Hands</span>
-                        <span class="starter-sub">See the screen, arm the hands</span>
-                      </span>
-                      <svg class="icon starter-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                    <button type="button" class="presence-action" data-view-jump="hands">
+                      <span class="pa-title">Live senses</span>
+                      <span class="pa-sub">Screen, UI tree &amp; Armed lock</span>
                     </button>
-                    <button type="button" class="starter" data-view-jump="machine">
-                      <span class="starter-text">
-                        <span class="starter-title">Inspect this PC</span>
-                        <span class="starter-sub">RAM, ports and Defender</span>
-                      </span>
-                      <svg class="icon starter-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                    <button type="button" class="presence-action" data-view-jump="machine">
+                      <span class="pa-title">Training &amp; memory</span>
+                      <span class="pa-sub">Goals, lessons &amp; action ledger</span>
                     </button>
                   </div>
                 </div>
@@ -180,7 +209,7 @@
                 <button type="button" id="attach-btn" class="btn-mic" title="Attach a text/code file to your message" aria-label="Attach file">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21.4 11.1l-8.5 8.5a5 5 0 0 1-7.1-7.1l9.2-9.2a3.3 3.3 0 0 1 4.7 4.7l-9.2 9.2a1.7 1.7 0 0 1-2.4-2.4l8.5-8.5"/></svg>
                 </button>
-                <textarea id="prompt-input" rows="1" placeholder="Message ELORA…" aria-label="Message ELORA" title="Enter to send · Shift+Enter for a new line" required></textarea>
+                <textarea id="prompt-input" name="command-input" rows="1" placeholder="Direct ELORA — issue a command, trigger tools, or speak…" aria-label="Direct ELORA command" title="Enter to send · Shift+Enter for a new line" required></textarea>
                 <button type="button" id="listen-btn" class="btn-mic" title="Listen to the selected microphone" aria-label="Listen to microphone">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>
                 </button>

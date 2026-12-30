@@ -17,7 +17,7 @@
   const armChip = document.querySelector(".arm-chip");
   const topbarView = document.getElementById("topbar-view");
   const screenStage = document.getElementById("screen-stage");
-  const VIEW_LABELS = { deck: "Deck", hands: "Eyes & Hands", brain: "Brain", shipyard: "Shipyard", timeline: "Timeline", machine: "Machine" };
+  const VIEW_LABELS = { deck: "Presence", hands: "Senses", brain: "Mind", shipyard: "Forge", timeline: "Life Log", machine: "System" };
   const viewTabs = Array.from(document.querySelectorAll(".view-tab"));
   const views = {
     deck: document.getElementById("view-deck"),
@@ -702,14 +702,23 @@
             badge.classList.add("state-cool");
             badge.textContent = "DEGRADED";
           }
+          const meter = document.createElement("progress");
+          meter.className = `route-meter${pct >= 70 ? " is-good" : pct < 50 ? " is-bad" : ""}`;
+          meter.max = 100;
+          meter.value = pct;
+          meter.setAttribute("aria-label", `${t.model} reliability ${pct}%`);
+          card.appendChild(top);
+          card.appendChild(prov);
+          card.appendChild(slug);
+          card.appendChild(meter);
+          card.appendChild(healthEl);
         } else {
           healthEl.textContent = "Ledger: no calls yet";
+          card.appendChild(top);
+          card.appendChild(prov);
+          card.appendChild(slug);
+          card.appendChild(healthEl);
         }
-
-        card.appendChild(top);
-        card.appendChild(prov);
-        card.appendChild(slug);
-        card.appendChild(healthEl);
         card.addEventListener("click", () => {
           laneSelect.value = lane;
           populateTargets(lane, `${t.provider}:${t.model}`);
@@ -725,7 +734,7 @@
       p.textContent = "No lanes reported yet. Press Refresh to ask the router again.";
       brainGrid.appendChild(p);
     }
-    brainSummary.textContent = `${healthy} healthy · ${degraded} degraded / ${total} configured models — click any card to pin it in Deck.`;
+    brainSummary.textContent = `${healthy} healthy · ${degraded} degraded / ${total} configured models — click any card to pin it in Presence.`;
   }
 
   async function sendMessage(text) {
@@ -2115,7 +2124,10 @@
         ? Math.max(0, Math.min(1, (d.db + 60) / 60))
         : Math.max(0, Math.min(1, pct / 100));
       micMeterFill.style.transform = `scaleX(${meterFrac})`;
-      if (micMeterRole) micMeterRole.setAttribute("aria-valuenow", String(Math.round(meterFrac * 100)));
+      if (micMeterRole) {
+        micMeterRole.setAttribute("aria-valuenow", String(Math.round(meterFrac * 100)));
+        micMeterRole.setAttribute("aria-valuetext", typeof d.db === "number" ? `${d.db} dBFS` : `${pct}%`);
+      }
       micLevelText.textContent = `${d.device} — peak ${pct}% (${d.db} dBFS) · ${d.heard_audio ? "audio detected" : "silent"}`;
     } catch (_e) {
       micLevelText.textContent = "Mic probe failed.";
@@ -2512,9 +2524,82 @@
     }
   });
 
+  // Presence Stage: live vital signs & organic vocal core state
+  const presenceOrb = document.getElementById("presence-orb");
+  const presenceStateEl = document.getElementById("presence-state");
+  const vitalAutonomy = document.getElementById("vital-autonomy");
+  const vitalAutonomyNote = document.getElementById("vital-autonomy-note");
+  const vitalTraining = document.getElementById("vital-training");
+  const vitalTrainingNote = document.getElementById("vital-training-note");
+  const vitalVoice = document.getElementById("vital-voice");
+  const vitalVoiceNote = document.getElementById("vital-voice-note");
+  const vitalBody = document.getElementById("vital-body");
+  const vitalBodyNote = document.getElementById("vital-body-note");
+
+  function setPresenceMood(mood, label) {
+    if (presenceOrb) {
+      presenceOrb.classList.remove("is-thinking", "is-listening", "is-armed", "is-offline");
+      if (mood && mood !== "idle") presenceOrb.classList.add(`is-${mood}`);
+    }
+    if (presenceStateEl && label) presenceStateEl.textContent = label;
+  }
+
+  async function refreshVitals() {
+    if (!vitalAutonomy && !vitalTraining && !vitalVoice && !vitalBody) return;
+    try {
+      const opsRes = await apiJson("/api/ops", { method: "GET", headers: apiHeaders(false) });
+      if (opsRes.ok) {
+        const d = opsRes.data;
+        const dm = d.daemon || {};
+        const wk = d.wake || {};
+        if (vitalAutonomy) vitalAutonomy.textContent = dm.alive ? `PID ${dm.pid}` : "Offline";
+        if (vitalAutonomyNote) vitalAutonomyNote.textContent = dm.alive ? `${fmtNum.format(dm.cycles || 0)} cycles · ${dm.age_s ?? "?"}s ago` : "Start daemon to run autonomously";
+        const lessonsN = Object.keys(d.lessons || {}).length;
+        const goalsN = (d.goals || []).length;
+        if (vitalTraining) vitalTraining.textContent = `${lessonsN} lesson${lessonsN === 1 ? "" : "s"}`;
+        if (vitalTrainingNote) vitalTrainingNote.textContent = `${goalsN} recent goal${goalsN === 1 ? "" : "s"} logged`;
+        if (vitalVoice) vitalVoice.textContent = wk.alive ? "Listening" : "Ready";
+        if (vitalVoiceNote) vitalVoiceNote.textContent = wk.alive ? `Wake · ${(wk.state || {}).device || "default"}` : "One-shot & SAPI voice lab";
+      }
+    } catch (_e) { console.warn("ELORA vitals ops:", _e); }
+    try {
+      const obsRes = await apiJson("/api/observatory", { method: "GET", headers: apiHeaders(false) });
+      if (obsRes.ok) {
+        const o = obsRes.data;
+        if (vitalBody && o.ram && typeof o.ram.free_mb === "number") {
+          vitalBody.textContent = `${fmtNum.format(Math.round(o.ram.free_mb))} MB`;
+        }
+        if (vitalBodyNote && o.disks) {
+          const c = o.disks["C:"] && typeof o.disks["C:"].free_gb === "number" ? `C: ${o.disks["C:"].free_gb} GB` : "";
+          const dd = o.disks["D:"] && typeof o.disks["D:"].free_gb === "number" ? `D: ${o.disks["D:"].free_gb} GB` : "";
+          vitalBodyNote.textContent = [c, dd].filter(Boolean).join(" · ") || "Host memory";
+        }
+      }
+    } catch (_e) { console.warn("ELORA vitals obs:", _e); }
+  }
+
+  for (const btn of Array.from(document.querySelectorAll('[data-view-jump="voice"]'))) {
+    btn.addEventListener("click", () => {
+      switchView("machine");
+      setTimeout(() => {
+        const panel = document.getElementById("voice-console-panel");
+        if (panel && typeof panel.scrollIntoView === "function") panel.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 120);
+    });
+  }
+
+  if (armHands) {
+    armHands.addEventListener("change", () => {
+      if (armHands.checked) setPresenceMood("armed", "Armed · Controlling Windows");
+      else setPresenceMood("idle", "Standby · Autonomous runtime");
+    });
+  }
+
   const initialHash = (window.location.hash || "").replace(/^#/, "");
   if (initialHash && views[initialHash]) switchView(initialHash);
   loadProject();
   loadDaemonPause();
   populateTtsVoices();
+  refreshVitals();
+  setInterval(refreshVitals, 20000);
 })();
