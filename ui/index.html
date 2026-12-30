@@ -220,11 +220,11 @@
                 </div>
                 <img id="screen-img" class="screen-img is-hidden" alt="Live desktop capture">
               </div>
-              <div class="inline-row coord-click-row" role="group" aria-label="Click screen coordinates by keyboard">
-                <input id="coord-x" name="coord-x" type="number" class="text-input coord-input" placeholder="X…" aria-label="Screen X coordinate">
-                <input id="coord-y" name="coord-y" type="number" class="text-input coord-input" placeholder="Y…" aria-label="Screen Y coordinate">
-                <button type="button" id="coord-click-btn" class="btn-subtle">Click point</button>
-              </div>
+              <form id="coord-click-form" class="inline-row coord-click-row" aria-label="Click screen coordinates by keyboard" autocomplete="off">
+                <input id="coord-x" name="coord-x" type="number" step="1" inputmode="numeric" class="text-input coord-input" placeholder="X…" aria-label="Screen X coordinate">
+                <input id="coord-y" name="coord-y" type="number" step="1" inputmode="numeric" class="text-input coord-input" placeholder="Y…" aria-label="Screen Y coordinate">
+                <button type="submit" id="coord-click-btn" class="btn-subtle">Click point</button>
+              </form>
               <div class="action-log" id="action-log" role="status" aria-live="polite">Ready — Hands are Locked. Flip the switch to Armed when you want ELORA to act on this PC.</div>
             </section>
 

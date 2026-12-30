@@ -174,7 +174,7 @@
   async function loadSessions() {
     if (!historyList) return;
     try {
-      const resp = await fetch("/api/sessions", { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch("/api/sessions", { method: "GET", headers: apiHeaders(false) });
       if (handleAuthStatus(resp.status) || !resp.ok) return;
       const data = await resp.json();
       const sessions = Array.isArray(data.sessions) ? data.sessions : [];
@@ -250,7 +250,7 @@
   async function openSession(sid) {
     if (busy || stopped) return;
     try {
-      const resp = await fetch(`/api/sessions/${encodeURIComponent(sid)}`, { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch(`/api/sessions/${encodeURIComponent(sid)}`, { method: "GET", headers: apiHeaders(false) });
       if (handleAuthStatus(resp.status) || !resp.ok) return;
       const data = await resp.json();
       const sess = data.session;
@@ -300,6 +300,14 @@
         btn.textContent = normalLabel;
       }, 4000);
     });
+  }
+
+  const fmtNum = new Intl.NumberFormat();
+
+  async function authFetch(url, options) {
+    const resp = await fetch(url, options);
+    handleAuthStatus(resp.status);
+    return resp;
   }
 
   async function apiJson(url, options) {
@@ -604,7 +612,7 @@
 
   async function refreshStatus() {
     try {
-      const resp = await fetch("/api/status", { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch("/api/status", { method: "GET", headers: apiHeaders(false) });
       if (!resp.ok) {
         if (!handleAuthStatus(resp.status)) setStatus(`Status ${resp.status}`, "err");
         return;
@@ -865,7 +873,7 @@
   async function loadVoiceStatus() {
     if (!micSelect && !listenBtn) return;
     try {
-      const resp = await fetch("/api/voice/status", { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch("/api/voice/status", { method: "GET", headers: apiHeaders(false) });
       if (handleAuthStatus(resp.status) || !resp.ok) return;
       const data = await resp.json();
       if (!data.ok) return;
@@ -902,7 +910,7 @@
     listenBtn.classList.add("is-listening");
     showBanner("Listening… speak now.", false);
     try {
-      const resp = await fetch("/api/voice/listen", {
+      const resp = await authFetch("/api/voice/listen", {
         method: "POST",
         headers: apiHeaders(true),
         body: JSON.stringify({ timeout: 6 }),
@@ -930,7 +938,7 @@
     captureBtn.disabled = true;
     logAction("Capturing primary screen…");
     try {
-      const resp = await fetch("/api/screen", {
+      const resp = await authFetch("/api/screen", {
         method: "POST",
         headers: apiHeaders(true),
         body: "{}",
@@ -980,7 +988,7 @@
     }
     logAction(`Running ${kind}…`);
     try {
-      const resp = await fetch("/api/action", {
+      const resp = await authFetch("/api/action", {
         method: "POST",
         headers: apiHeaders(true),
         body: JSON.stringify({ armed: true, kind, args }),
@@ -1072,7 +1080,7 @@
       clearEl(resourceStats);
       const cFree = d.disks && d.disks["C:"] && typeof d.disks["C:"].free_gb === "number" ? `${d.disks["C:"].free_gb} GB` : "—";
       const dFree = d.disks && d.disks["D:"] && typeof d.disks["D:"].free_gb === "number" ? `${d.disks["D:"].free_gb} GB` : "—";
-      const ramFree = d.ram && typeof d.ram.free_mb === "number" ? `${Math.round(d.ram.free_mb)} MB` : "—";
+      const ramFree = d.ram && typeof d.ram.free_mb === "number" ? `${fmtNum.format(Math.round(d.ram.free_mb))} MB` : "—";
       const stats = [
         ["Free RAM", ramFree],
         ["C: Free", cFree],
@@ -1126,7 +1134,7 @@
       }
       for (const p of d.processes || []) {
         const tr = document.createElement("tr");
-        for (const val of [p.name, String(p.pid), `${p.ram_mb} MB`, `${p.cpu_s}s`]) {
+        for (const val of [p.name, String(p.pid), `${fmtNum.format(Math.round(p.ram_mb || 0))} MB`, `${p.cpu_s}s`]) {
           const td = document.createElement("td");
           td.textContent = val;
           tr.appendChild(td);
@@ -1159,7 +1167,7 @@
   async function loadDefense() {
     if (!defenseFindings) return;
     try {
-      const resp = await fetch("/api/defense", { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch("/api/defense", { method: "GET", headers: apiHeaders(false) });
       if (handleAuthStatus(resp.status) || !resp.ok) return;
       const d = await resp.json();
       if (!d.ok) return;
@@ -1197,7 +1205,7 @@
   async function loadOps() {
     if (!opsGoals || !opsActions || !opsBadges) return;
     try {
-      const resp = await fetch("/api/ops", { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch("/api/ops", { method: "GET", headers: apiHeaders(false) });
       if (handleAuthStatus(resp.status) || !resp.ok) return;
       const d = await resp.json();
       if (!d.ok) return;
@@ -1281,7 +1289,7 @@
     const q = query !== undefined ? String(query).trim() : (memorySearchInput ? memorySearchInput.value.trim() : "");
     try {
       const url = q ? `/api/memory?q=${encodeURIComponent(q)}` : "/api/memory";
-      const resp = await fetch(url, { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch(url, { method: "GET", headers: apiHeaders(false) });
       if (handleAuthStatus(resp.status) || !resp.ok) return;
       const d = await resp.json();
       if (!d.ok) return;
@@ -1518,7 +1526,7 @@
   if (micSelect) {
     micSelect.addEventListener("change", async () => {
       try {
-        const resp = await fetch("/api/voice/device", {
+        const resp = await authFetch("/api/voice/device", {
           method: "POST",
           headers: apiHeaders(true),
           body: JSON.stringify({ device: micSelect.value }),
@@ -1564,7 +1572,7 @@
       const content = memoryContentInput.value.trim();
       if (!topic || !content) return;
       try {
-        const resp = await fetch("/api/memory", {
+        const resp = await authFetch("/api/memory", {
           method: "POST",
           headers: apiHeaders(true),
           body: JSON.stringify({ topic, content }),
@@ -1591,7 +1599,7 @@
       const title = goalInput.value.trim();
       if (!title) return;
       try {
-        const resp = await fetch("/api/goals", {
+        const resp = await authFetch("/api/goals", {
           method: "POST",
           headers: apiHeaders(true),
           body: JSON.stringify({ title, lane: laneSelect ? laneSelect.value : "coding" }),
@@ -1630,7 +1638,7 @@
     stopServerBtn.classList.remove("is-confirming");
     setStatus("Halting…", "err");
     try {
-      await fetch("/api/shutdown", { method: "POST", headers: apiHeaders(true), body: "{}" });
+      await authFetch("/api/shutdown", { method: "POST", headers: apiHeaders(true), body: "{}" });
     } catch (_err) { console.warn("ELORA UI error:", _err); }
     setStatus("Stopped", "err");
   });
@@ -1658,7 +1666,7 @@
   async function loadProject() {
     if (!projectPill) return;
     try {
-      const resp = await fetch("/api/project", { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch("/api/project", { method: "GET", headers: apiHeaders(false) });
       if (!resp.ok) return;
       const d = await resp.json();
       const p = d.project || {};
@@ -1672,7 +1680,7 @@
   async function loadDaemonPause() {
     if (!pauseDaemonBtn) return;
     try {
-      const resp = await fetch("/api/daemon/pause", { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch("/api/daemon/pause", { method: "GET", headers: apiHeaders(false) });
       if (!resp.ok) return;
       const d = await resp.json();
       daemonPaused = Boolean(d.paused);
@@ -1683,7 +1691,7 @@
 
   async function toggleDaemonPause() {
     try {
-      const resp = await fetch("/api/daemon/pause", {
+      const resp = await authFetch("/api/daemon/pause", {
         method: "POST",
         headers: apiHeaders(true),
         body: JSON.stringify({ paused: !daemonPaused }),
@@ -1699,7 +1707,7 @@
   async function loadKeys() {
     if (!keysMatrix) return;
     try {
-      const resp = await fetch("/api/keys", { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch("/api/keys", { method: "GET", headers: apiHeaders(false) });
       if (!resp.ok) return;
       const d = await resp.json();
       clearEl(keysMatrix);
@@ -1714,7 +1722,7 @@
 
   async function clearCooldowns() {
     try {
-      const resp = await fetch("/api/cooldowns/clear", { method: "POST", headers: apiHeaders(true), body: "{}" });
+      const resp = await authFetch("/api/cooldowns/clear", { method: "POST", headers: apiHeaders(true), body: "{}" });
       if (!resp.ok) return;
       const d = await resp.json();
       showBanner(`Cleared ${d.cleared || 0} route cooldown(s).`, false);
@@ -1725,7 +1733,7 @@
   async function loadApprovals() {
     if (!approvalsList) return;
     try {
-      const resp = await fetch("/api/approvals", { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch("/api/approvals", { method: "GET", headers: apiHeaders(false) });
       if (!resp.ok) return;
       const d = await resp.json();
       const items = d.approvals || [];
@@ -1880,7 +1888,7 @@
     if (!eventsList) return;
     activeEventKind = kind || activeEventKind || "all";
     try {
-      const resp = await fetch(`/api/events?kind=${encodeURIComponent(activeEventKind)}&limit=60`, {
+      const resp = await authFetch(`/api/events?kind=${encodeURIComponent(activeEventKind)}&limit=60`, {
         method: "GET",
         headers: apiHeaders(false),
       });
@@ -1917,7 +1925,7 @@
   async function loadSchedules() {
     if (!schedulesList) return;
     try {
-      const resp = await fetch("/api/schedules", { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch("/api/schedules", { method: "GET", headers: apiHeaders(false) });
       if (!resp.ok) return;
       const d = await resp.json();
       clearEl(schedulesList);
@@ -1996,7 +2004,7 @@
   async function loadConnectors() {
     if (!connectorsList) return;
     try {
-      const resp = await fetch("/api/connectors", { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch("/api/connectors", { method: "GET", headers: apiHeaders(false) });
       if (!resp.ok) return;
       const d = await resp.json();
       clearEl(connectorsList);
@@ -2019,7 +2027,7 @@
   async function loadBackups() {
     if (!backupsList) return;
     try {
-      const resp = await fetch("/api/backups", { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch("/api/backups", { method: "GET", headers: apiHeaders(false) });
       if (!resp.ok) return;
       const d = await resp.json();
       clearEl(backupsList);
@@ -2046,7 +2054,7 @@
   async function populateTtsVoices() {
     if (!ttsVoiceSelect) return;
     try {
-      const resp = await fetch("/api/voice/status", { method: "GET", headers: apiHeaders(false) });
+      const resp = await authFetch("/api/voice/status", { method: "GET", headers: apiHeaders(false) });
       if (!resp.ok) return;
       const d = await resp.json();
       clearEl(ttsVoiceSelect);
@@ -2073,7 +2081,7 @@
     micLevelBtn.disabled = true;
     micLevelText.textContent = "Sampling microphone for 1s…";
     try {
-      const resp = await fetch("/api/voice/level", {
+      const resp = await authFetch("/api/voice/level", {
         method: "POST",
         headers: apiHeaders(true),
         body: JSON.stringify({ duration: 1.0, device: micSelect ? micSelect.value : "" }),
@@ -2299,8 +2307,10 @@
   const coordXInput = document.getElementById("coord-x");
   const coordYInput = document.getElementById("coord-y");
   const coordClickBtn = document.getElementById("coord-click-btn");
-  if (coordClickBtn && coordXInput && coordYInput) {
-    coordClickBtn.addEventListener("click", () => {
+  const coordClickForm = document.getElementById("coord-click-form");
+  if (coordClickForm && coordXInput && coordYInput) {
+    coordClickForm.addEventListener("submit", (e) => {
+      e.preventDefault();
       const x = Number.parseInt(coordXInput.value, 10);
       const y = Number.parseInt(coordYInput.value, 10);
       if (!Number.isFinite(x) || !Number.isFinite(y)) {

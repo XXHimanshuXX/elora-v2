@@ -523,7 +523,7 @@ class DesktopOverrideAndAuditTests(unittest.TestCase):
     def test_http_api_action_unarmed_ui_tree_allowed_and_click_element_denied(self) -> None:
         import urllib.error
         import urllib.request
-        from elora.config import ServerLimits, load_lanes
+        from elora.config import load_lanes
         from elora.router import RequestPolicy, Router
         from elora.server import create_server
 

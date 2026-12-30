@@ -190,8 +190,11 @@ def _redact_url_for_audit(url: str) -> str:
         base = base.split("?", 1)[0] + "?<redacted>"
     if "://" in base:
         scheme, rest = base.split("://", 1)
-        if "@" in rest.split("/", 1)[0]:
-            rest = "<redacted>@" + rest.split("@", 1)[1]
+        parts = rest.split("/", 1)
+        authority = parts[0]
+        if "@" in authority:
+            authority = "<redacted>@" + authority.rsplit("@", 1)[1]
+            rest = f"{authority}/{parts[1]}" if len(parts) > 1 else authority
         base = f"{scheme}://{rest}"
     return base
 

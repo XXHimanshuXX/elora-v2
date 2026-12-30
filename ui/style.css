@@ -762,7 +762,7 @@ select option {
 
 .history-meta {
   font-family: var(--mono);
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   color: var(--dim);
   white-space: nowrap;
   overflow: hidden;
@@ -1000,7 +1000,7 @@ select option {
 
 .msg-meta {
   font-family: var(--mono);
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   font-weight: 500;
   letter-spacing: 0.01em;
   color: var(--dim);
@@ -1082,7 +1082,7 @@ select option {
   padding: 6px 8px 6px 12px;
   border-bottom: 1px solid var(--line);
   font-family: var(--mono);
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   color: var(--dim);
 }
 
@@ -1093,7 +1093,7 @@ select option {
   background: transparent;
   color: var(--soft);
   font: inherit;
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   cursor: pointer;
 }
 
@@ -1155,7 +1155,7 @@ select option {
 
 .trace-label {
   flex: none;
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   font-weight: 700;
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -1422,7 +1422,7 @@ select option {
   border-radius: 999px;
   background: var(--accent);
   color: var(--accent-ink);
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   font-weight: 800;
   line-height: 1.6;
   pointer-events: none;
@@ -1645,7 +1645,7 @@ select option {
 .win-sub {
   margin-top: 2px;
   font-family: var(--mono);
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   color: var(--dim);
   white-space: nowrap;
   overflow: hidden;
@@ -1744,7 +1744,7 @@ select option {
   border: 1px solid transparent;
   border-radius: 999px;
   font-family: var(--mono);
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.06em;
   line-height: 1.5;
@@ -1849,7 +1849,7 @@ select option {
 }
 
 .stat-label {
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1901,7 +1901,7 @@ select option {
   border-bottom: 1px solid var(--line-strong);
   color: var(--dim);
   font-family: var(--font);
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -2326,7 +2326,7 @@ select option {
 
 .score-pill {
   font-family: var(--mono);
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   font-weight: 700;
   padding: 1px 6px;
   border-radius: 6px;
@@ -2343,7 +2343,7 @@ select option {
 
 .mem-delete-btn {
   padding: 2px 7px;
-  font-size: 0.7rem;
+  font-size: 0.75rem;
 }
 
 .ops-goal-form {
@@ -2723,9 +2723,26 @@ select option {
   flex: 0 0 auto;
 }
 
+.plate {
+  border-color: rgba(236, 231, 220, 0.06);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+}
+
+.coord-click-row {
+  margin-top: 8px;
+  align-items: center;
+}
+
+.coord-input {
+  max-width: 92px;
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 600px) {
   .btn-cmdk kbd,
-  .project-pill,
+  .project-pill {
+    display: none;
+  }
   .topbar-view {
     font-size: 0.78rem;
     max-width: 72px;
@@ -2748,19 +2765,4 @@ select option {
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
-}
-
-.plate {
-  border-color: rgba(236, 231, 220, 0.06);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
-}
-
-.coord-click-row {
-  margin-top: 8px;
-  align-items: center;
-}
-
-.coord-input {
-  max-width: 92px;
-  font-variant-numeric: tabular-nums;
 }
