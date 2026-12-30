@@ -2117,7 +2117,7 @@ select option {
     flex: 0 0 auto;
     max-width: none;
     white-space: nowrap;
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     padding: 3px 8px;
   }
 
@@ -2641,10 +2641,42 @@ select option {
   padding-left: 12px;
 }
 
-.btn-confirm {
-  color: var(--err) !important;
-  border-color: var(--err-line) !important;
-  background: var(--err-soft) !important;
+.topbar-view {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.md-body a {
+  color: var(--accent-bright);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.md-body a:hover {
+  color: var(--text);
+}
+
+.md-body ol {
+  margin: 0.4em 0;
+  padding-left: 1.4em;
+}
+
+.md-heading {
+  font-weight: 700;
+  font-size: 0.98rem;
+  color: var(--text);
+  margin: 0.7em 0 0.25em;
+}
+
+.ops-row-actions .btn-confirm,
+.mem-delete-btn.btn-confirm,
+.history-archive.btn-confirm,
+.btn-quiet.btn-confirm {
+  color: var(--err);
+  border-color: var(--err-line);
+  background: var(--err-soft);
 }
 
 .uia-guard-note {
@@ -2691,7 +2723,7 @@ select option {
 
 .uia-row-meta {
   font-family: var(--mono);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   color: var(--dim);
   font-variant-numeric: tabular-nums;
 }
@@ -2710,7 +2742,7 @@ select option {
   }
   .btn-cmdk,
   .btn-pause {
-    font-size: 0.74rem;
+    font-size: 0.75rem;
     padding: 5px 7px;
   }
 }

@@ -395,6 +395,90 @@ class DesktopOverrideAndAuditTests(unittest.TestCase):
         self.assertEqual(desktop_hands.click_element({}, full)["error_code"], "missing_name")
         self.assertEqual(desktop_hands.click({"x": True, "y": 10}, full)["error_code"], "invalid_coordinates")
 
+    def test_ps_quote_and_url_audit_redaction(self) -> None:
+        self.assertEqual(desktop._ps_quote("Don\u2019t Save 'All'"), "Don''t Save ''All''")
+        self.assertEqual(
+            desktop._redact_url_for_audit("https://example.com/api?token=secret123#frag"),
+            "https://example.com/api?<redacted>",
+        )
+        self.assertEqual(desktop._redact_url_for_audit("https://example.com/page"), "https://example.com/page")
+
+    def test_invoke_element_script_guards_and_error_handling(self) -> None:
+        captured: dict[str, str] = {}
+
+        def fake_ps(script: str, timeout_s: float = 10.0):
+            captured["script"] = script
+            return 0, json.dumps({"ok": True, "method": "uia_invoke", "name": "N" * 300}), ""
+
+        res = desktop.invoke_element(
+            "Don\u2019t Save",
+            automation_id="btnNo",
+            control_type="Button",
+            hwnd="12345",
+            ps_runner=fake_ps,
+        )
+        self.assertTrue(res["ok"])
+        self.assertLessEqual(len(res["name"]), 160)
+        self.assertIn("SetProcessDpiAwarenessContext", captured["script"])
+        self.assertIn("IsOffscreenProperty", captured["script"])
+        self.assertIn("Don''t Save", captured["script"])
+        self.assertIn("$aidNeedle = 'btnNo'", captured["script"])
+
+        self.assertEqual(desktop.invoke_element("Save", hwnd="0", ps_runner=fake_ps)["error_code"], "invalid_hwnd")
+        self.assertEqual(desktop.invoke_element("Save", hwnd="abc", ps_runner=fake_ps)["error_code"], "invalid_hwnd")
+        self.assertEqual(
+            desktop.invoke_element("Save", hwnd="1", ps_runner=lambda s, timeout_s=10.0: (0, "{bad", ""))["error_code"],
+            "invalid_uia_json",
+        )
+
+    def test_focus_window_hwnd_branch_and_click_element_invoke_guards(self) -> None:
+        captured: dict[str, str] = {}
+
+        def fake_ps(script: str, timeout_s: float = 6.0):
+            captured["script"] = script
+            return 0, json.dumps({"hwnd": "555"}), ""
+
+        res = desktop.focus_window(hwnd="555", ps_runner=fake_ps)
+        self.assertTrue(res["ok"])
+        self.assertIn("IsWindow($h)", captured["script"])
+
+        # Pre-invoke user override aborts without invoking.
+        seq = iter([{"ok": True, "x": 100, "y": 100}, {"ok": True, "x": 200, "y": 100}])
+        ovr = desktop.click_element(
+            "Save",
+            tree_fn=lambda **_: desktop.parse_ui_tree_json(SAMPLE_UIA_JSON),
+            invoke_fn=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not invoke after override")),
+            cursor_fn=lambda: next(seq),
+        )
+        self.assertEqual(ovr["error_code"], "user_override")
+
+        # Non-pattern invoke error (e.g. uia_timeout) surfaces instead of silently clicking.
+        inv_err = desktop.click_element(
+            "Save",
+            tree_fn=lambda **_: desktop.parse_ui_tree_json(SAMPLE_UIA_JSON),
+            invoke_fn=lambda *a, **kw: {"ok": False, "error_code": "uia_timeout"},
+            click_fn=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not fall through on timeout")),
+            cursor_fn=lambda: {"ok": True, "x": 10, "y": 10},
+        )
+        self.assertEqual(inv_err["error_code"], "uia_timeout")
+
+    def test_ui_tree_includes_dpi_preamble(self) -> None:
+        captured: dict[str, str] = {}
+        desktop.ui_tree(ps_runner=lambda s, timeout_s=12.0: (captured.update({"script": s}) or (0, SAMPLE_UIA_JSON, "")))
+        self.assertIn("SetProcessDpiAwarenessContext", captured["script"])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_verify_point_owner_match_occluded_and_malformed_hwnd(self) -> None:
+        u32, _ = desktop._init_win32()
+        self.assertEqual(desktop.verify_point_owner(10, 10, "not-an-hwnd")["error_code"], "invalid_hwnd")
+        with mock.patch.object(u32, "WindowFromPoint", return_value=0):
+            self.assertEqual(desktop.verify_point_owner(10, 10, "123")["error_code"], "no_window_at_point")
+        with mock.patch.object(u32, "WindowFromPoint", return_value=999), mock.patch.object(
+            u32, "GetAncestor", return_value=777
+        ):
+            self.assertEqual(desktop.verify_point_owner(10, 10, "123")["error_code"], "target_occluded")
+            self.assertTrue(desktop.verify_point_owner(10, 10, "777")["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

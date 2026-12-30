@@ -1489,13 +1489,20 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             self._send_json(400, {"ok": False, "error_code": "invalid_payload"})
             return
+        kind = str(data.get("kind") or "").strip()
+        args = data.get("args") if isinstance(data.get("args"), dict) else {}
+        policy = self.server.policy
+
+        # Passive read-only UI tree inspection does not actuate the desktop.
+        if kind == "desktop.ui_tree":
+            res = desktop_hands.ui_tree(args, policy)
+            self._send_json(200 if res.get("ok") else 400, {"kind": kind, **res})
+            return
+
         if data.get("armed") is not True:
             self._send_json(403, {"ok": False, "error_code": "hands_disarmed"})
             return
-        kind = str(data.get("kind") or "").strip()
-        args = data.get("args") if isinstance(data.get("args"), dict) else {}
 
-        policy = self.server.policy
         if kind == "apps.open":
             res = desktop_hands.open_app(args, policy)
         elif kind == "apps.focus":
@@ -1506,8 +1513,6 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             res = desktop_hands.type_text(args, policy)
         elif kind == "desktop.key":
             res = desktop_hands.press_key(args, policy)
-        elif kind == "desktop.ui_tree":
-            res = desktop_hands.ui_tree(args, policy)
         elif kind == "desktop.click_element":
             res = desktop_hands.click_element(args, policy)
         else:

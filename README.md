@@ -195,7 +195,7 @@ All `/api/*` endpoints require `X-Elora-Client: ui` and the per-launch `X-Elora-
   - **Owner full authority (`authority grant`):** Defaults to `unrestricted: true` — opens all path, drive, HTTP, and registered hand gates for autonomous goals. Use `authority grant --with-guardrails` to keep secret-root/system-write limits.
 - **Defense audit:** `elora.py defense` and `Machine → Audit shield` remain active diagnostics and explicitly surface unrestricted mode as a warning note.
 - **Audit logs & runtime state** (gitignored under `state/`, `memory/chats/`, `memory/.cooldowns.json`, `tmp/`):
-  - `state/actions.jsonl` — audited `shell.run` / `python.exec` runs
+  - `state/actions.jsonl` — audited `shell.run`, `python.exec`, and `desktop.*` (`open_app`, `open_url` with redacted query strings, `focus`, `click`, `click_element`, `type`, `key`, `ui_tree`) runs
   - `state/episodes.jsonl` — goal outcomes only (separate from `state/perception.jsonl` idle ticks)
   - `state/reflections.md` — bounded findings scratchpad (200 lines max)
   - `state/wake.json` & `state/wake.jsonl` — wake listener heartbeat & detections (including resolved device and `fallback_default`)

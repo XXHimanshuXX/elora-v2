@@ -217,9 +217,28 @@
         archPath.setAttribute("d", "M4 7h16M10 7V4.5h4V7M6.5 7l1 12.5h9l1-12.5M10 11v5M14 11v5");
         archIcon.appendChild(archPath);
         archBtn.appendChild(archIcon);
+        let archTimer = null;
         archBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          archiveSession(s.id);
+          if (archBtn.dataset.confirming === "1") {
+            if (archTimer) clearTimeout(archTimer);
+            archBtn.dataset.confirming = "0";
+            archBtn.classList.remove("btn-confirm");
+            archBtn.setAttribute("aria-label", "Archive chat");
+            archBtn.title = "Archive chat";
+            archiveSession(s.id);
+            return;
+          }
+          archBtn.dataset.confirming = "1";
+          archBtn.classList.add("btn-confirm");
+          archBtn.setAttribute("aria-label", "Confirm archive chat");
+          archBtn.title = "Click again to archive";
+          archTimer = setTimeout(() => {
+            archBtn.dataset.confirming = "0";
+            archBtn.classList.remove("btn-confirm");
+            archBtn.setAttribute("aria-label", "Archive chat");
+            archBtn.title = "Archive chat";
+          }, 4000);
         });
         row.appendChild(openBtn);
         row.appendChild(archBtn);
@@ -346,7 +365,7 @@
     }
   }
 
-  const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
   function syncTabOrientation() {
     const tablist = document.querySelector(".view-tabs");
@@ -822,6 +841,7 @@
       thinkingEl.classList.add("is-hidden");
       if (!stopped) {
         sendBtn.disabled = false;
+        input.style.height = "";
         input.focus();
       }
     }
@@ -2201,11 +2221,6 @@
 
   async function scanUiTree() {
     if (!uiaList) return;
-    if (!armHands || !armHands.checked) {
-      logAction("Hands are Locked — flip Locked → Armed to inspect UI elements.");
-      showBanner("Hands are Locked — flip Locked → Armed to inspect UI elements.", false);
-      return;
-    }
     if (uiaScanBtn) uiaScanBtn.disabled = true;
     clearEl(uiaList);
     const loading = document.createElement("p");
@@ -2221,7 +2236,7 @@
       const res = await apiJson("/api/action", {
         method: "POST",
         headers: apiHeaders(true),
-        body: JSON.stringify({ armed: true, kind: "desktop.ui_tree", args }),
+        body: JSON.stringify({ kind: "desktop.ui_tree", args }),
       });
       if (res.authFailed) return;
       clearEl(uiaList);
@@ -2326,6 +2341,19 @@
     return COMMANDS.filter((c) => !q || c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
   }
 
+  function setCmdkActive(idx) {
+    if (!cmdkList || !cmdkInput) return;
+    const buttons = Array.from(cmdkList.querySelectorAll(".cmdk-item"));
+    if (buttons.length === 0) return;
+    cmdkIndex = Math.max(0, Math.min(buttons.length - 1, idx));
+    buttons.forEach((b, i) => {
+      const on = i === cmdkIndex;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    cmdkInput.setAttribute("aria-activedescendant", `cmdk-opt-${cmdkIndex}`);
+  }
+
   function renderCmdk() {
     if (!cmdkList || !cmdkInput) return;
     cmdkList.setAttribute("role", "listbox");
@@ -2354,10 +2382,7 @@
       hint.textContent = cmd.hint;
       btn.appendChild(lbl);
       btn.appendChild(hint);
-      btn.addEventListener("mouseenter", () => {
-        cmdkIndex = idx;
-        renderCmdk();
-      });
+      btn.addEventListener("mouseenter", () => setCmdkActive(idx));
       btn.addEventListener("click", () => {
         closeCmdk();
         cmd.run();
@@ -2375,6 +2400,7 @@
     if (!cmdkBackdrop || !cmdkInput) return;
     cmdkReturnFocus = document.activeElement;
     cmdkBackdrop.classList.remove("is-hidden");
+    cmdkInput.setAttribute("aria-expanded", "true");
     cmdkInput.value = "";
     cmdkIndex = 0;
     renderCmdk();
@@ -2383,6 +2409,7 @@
 
   function closeCmdk() {
     if (cmdkBackdrop) cmdkBackdrop.classList.add("is-hidden");
+    if (cmdkInput) cmdkInput.setAttribute("aria-expanded", "false");
     if (cmdkReturnFocus && typeof cmdkReturnFocus.focus === "function") {
       cmdkReturnFocus.focus();
       cmdkReturnFocus = null;

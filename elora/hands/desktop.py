@@ -44,6 +44,13 @@ _DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
 
 _CLIXML_TAG_RE = re.compile(r"<[^>]+>")
 _NON_WORD_RE = re.compile(r"[^a-z0-9_]+")
+_SMART_QUOTES_RE = re.compile(r"[\u2018\u2019\u201a\u201b]")
+_PS_DPI_PREAMBLE = (
+    "try { Add-Type -MemberDefinition '[DllImport(\"user32.dll\")] "
+    "public static extern bool SetProcessDpiAwarenessContext(IntPtr v);' "
+    "-Name Win32Dpi -Namespace Elora -ErrorAction SilentlyContinue; "
+    "[void][Elora.Win32Dpi]::SetProcessDpiAwarenessContext([IntPtr]::new(-4)) } catch {}\n"
+)
 _INTERACTIVE_CONTROL_TYPES = frozenset(
     {
         "button",
@@ -162,6 +169,20 @@ def clamp_max_elements(value: Any, default: int = 60) -> int:
     if parsed is None:
         return default
     return max(1, min(_MAX_ELEMENTS_CAP, parsed))
+
+
+def _ps_quote(text: str) -> str:
+    """Escape ASCII and Windows PowerShell 5.1 smart single quotes."""
+    normalized = _SMART_QUOTES_RE.sub("'", str(text or ""))
+    return normalized.replace("'", "''")
+
+
+def _redact_url_for_audit(url: str) -> str:
+    """Strip query/fragment from URLs before persisting to state/actions.jsonl."""
+    base = str(url or "").split("#", 1)[0]
+    if "?" in base:
+        return base.split("?", 1)[0] + "?<redacted>"
+    return base
 
 
 def _truncate(text: Any, limit: int) -> str:
@@ -316,7 +337,10 @@ def verify_point_owner(x: int, y: int, expected_hwnd: int | str | None, *, expec
             want_hwnd = int(str(expected_hwnd).strip())
         except ValueError:
             want_hwnd = 0
-        if want_hwnd and actual_hwnd != want_hwnd:
+        if want_hwnd <= 0:
+            if expected_pid is None:
+                return {"ok": False, "error_code": "invalid_hwnd"}
+        elif actual_hwnd != want_hwnd:
             if expected_pid is None or actual_pid != int(expected_pid):
                 return {
                     "ok": False,
@@ -500,8 +524,8 @@ def capture_screen(out_path: Path) -> dict[str, Any]:
     if out_path.drive and out_path.drive.upper() == "C:":
         return {"ok": False, "error_code": "forbidden_c_drive"}
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    ps_path = str(out_path).replace("'", "''")
-    script = rf"""
+    ps_path = _ps_quote(str(out_path))
+    script = _PS_DPI_PREAMBLE + rf"""
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $primary = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -557,7 +581,7 @@ def open_app(target: str) -> dict[str, Any]:
             return {"ok": False, "error_code": "app_not_found"}
         exe = str(p.resolve())
 
-    ps_exe = exe.replace("'", "''")
+    ps_exe = _ps_quote(exe)
     script = f"Start-Process -FilePath '{ps_exe}'; 'OK'"
     rc, _, _ = _run_ps(script, timeout_s=6.0)
     ok = rc == 0
@@ -575,38 +599,56 @@ def open_url(url: str) -> dict[str, Any]:
         return {"ok": False, "error_code": "invalid_url"}
     if not (low.startswith("http://") or low.startswith("https://") or low.startswith("steam://")):
         return {"ok": False, "error_code": "invalid_scheme"}
-    ps_url = raw.replace("'", "''")
+    ps_url = _ps_quote(raw)
     script = f"Start-Process '{ps_url}'; 'OK'"
     rc, _, _ = _run_ps(script, timeout_s=6.0)
     ok = rc == 0
-    _audit("desktop.open_url", ok, url=raw, error_code=None if ok else "open_failed")
+    _audit("desktop.open_url", ok, url=_redact_url_for_audit(raw), error_code=None if ok else "open_failed")
     if not ok:
         return {"ok": False, "error_code": "open_failed"}
     return {"ok": True, "opened": raw}
 
 
 def _ps_title_match_expr(title_contains: str) -> str:
-    """Safe literal case-insensitive substring expression (no wildcard injection)."""
-    escaped = title_contains.strip().replace("'", "''")
+    """Safe literal case-insensitive substring expression (no wildcard/smart-quote injection)."""
+    escaped = _ps_quote(title_contains.strip())
     return f"($_.MainWindowTitle.IndexOf('{escaped}', [System.StringComparison]::OrdinalIgnoreCase) -ge 0)"
 
 
-def focus_window(pid: int | None = None, title_contains: str | None = None) -> dict[str, Any]:
-    """Bring an open desktop window to the foreground by PID or literal title substring."""
-    if sys.platform != "win32":
+def focus_window(
+    pid: int | None = None,
+    title_contains: str | None = None,
+    *,
+    hwnd: int | str | None = None,
+    ps_runner=None,
+) -> dict[str, Any]:
+    """Bring an open desktop window/dialog to the foreground by HWND, PID, or title substring."""
+    if sys.platform != "win32" and ps_runner is None:
         return {"ok": False, "error_code": "windows_only"}
-    if pid is None and not (title_contains and title_contains.strip()):
+    hwnd_str = str(hwnd).strip() if hwnd is not None else ""
+    has_hwnd = hwnd_str.isdigit() and int(hwnd_str) > 0
+    if not has_hwnd and pid is None and not (title_contains and title_contains.strip()):
         return {"ok": False, "error_code": "missing_target"}
 
-    if pid is not None:
-        p_int = strict_int(pid)
-        if p_int is None or p_int <= 0:
-            return {"ok": False, "error_code": "invalid_pid"}
-        cond = f"$_.Id -eq {p_int}"
+    if has_hwnd:
+        script = rf"""
+Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);' -Name Win32Focus -Namespace Elora -ErrorAction SilentlyContinue
+$h = [IntPtr]::new([long]{int(hwnd_str)})
+if (-not [Elora.Win32Focus]::IsWindow($h)) {{ 'NOT_FOUND'; exit 2 }}
+[Elora.Win32Focus]::ShowWindowAsync($h, 9) | Out-Null
+[Elora.Win32Focus]::SetForegroundWindow($h) | Out-Null
+@{{ hwnd = [string]$h }} | ConvertTo-Json -Compress
+"""
     else:
-        cond = _ps_title_match_expr(title_contains or "")
+        if pid is not None:
+            p_int = strict_int(pid)
+            if p_int is None or p_int <= 0:
+                return {"ok": False, "error_code": "invalid_pid"}
+            cond = f"$_.Id -eq {p_int}"
+        else:
+            cond = _ps_title_match_expr(title_contains or "")
 
-    script = rf"""
+        script = rf"""
 $p = Get-Process | Where-Object {{ $_.MainWindowHandle -ne 0 -and ({cond}) }} | Select-Object -First 1
 if (-not $p) {{ 'NOT_FOUND'; exit 2 }}
 Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);' -Name Win32Focus -Namespace Elora -ErrorAction SilentlyContinue
@@ -614,7 +656,7 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
 [Elora.Win32Focus]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
 @{{ pid = [int]$p.Id; process = [string]$p.ProcessName; title = [string]$p.MainWindowTitle; hwnd = [string]$p.MainWindowHandle }} | ConvertTo-Json -Compress
 """
-    rc, out, err = _run_ps(script, timeout_s=6.0)
+    rc, out, err = (ps_runner or _run_ps)(script, timeout_s=6.0)
     if rc == 2 or out == "NOT_FOUND":
         _audit("desktop.focus", False, pid=pid, title=title_contains, error_code="window_not_found")
         return {"ok": False, "error_code": "window_not_found"}
@@ -750,7 +792,7 @@ def type_text(
         else:
             escaped.append(ch)
     send_str = "".join(escaped) + ("{ENTER}" if press_enter else "")
-    ps_str = send_str.replace("'", "''")
+    ps_str = _ps_quote(send_str)
     script = f"Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{ps_str}'); 'OK'"
     rc, _, _ = _run_ps(script, timeout_s=6.0)
     _mark_synthetic_input()
@@ -986,7 +1028,7 @@ $condType = New-Object System.Windows.Automation.PropertyCondition([System.Windo
 $cond = New-Object System.Windows.Automation.AndCondition($cond, $condType)
 """
 
-    return rf"""
+    return _PS_DPI_PREAMBLE + rf"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -1097,6 +1139,7 @@ def ui_tree(
 def invoke_element(
     name: str,
     *,
+    automation_id: str | None = None,
     control_type: str | None = None,
     pid: int | None = None,
     hwnd: int | str | None = None,
@@ -1108,14 +1151,18 @@ def invoke_element(
     if sys.platform != "win32" and ps_runner is None:
         return {"ok": False, "error_code": "windows_only"}
     needle = str(name or "").strip()
-    if not needle:
+    aid_needle = str(automation_id or "").strip()
+    if not needle and not aid_needle:
         return {"ok": False, "error_code": "missing_name"}
     canonical_ct = _canonical_uia_control_type(control_type)
     if control_type and not canonical_ct:
         return {"ok": False, "error_code": "invalid_control_type"}
 
-    if hwnd is not None and str(hwnd).strip().isdigit():
-        target_block = f"$hwnd = [IntPtr]::new([long]{int(str(hwnd).strip())})"
+    if hwnd is not None and str(hwnd).strip() != "":
+        hwnd_str = str(hwnd).strip()
+        if not hwnd_str.isdigit() or int(hwnd_str) <= 0:
+            return {"ok": False, "error_code": "invalid_hwnd"}
+        target_block = f"$hwnd = [IntPtr]::new([long]{int(hwnd_str)})"
     elif pid is not None and strict_int(pid) is not None and int(pid) > 0:
         target_block = rf"""
 $proc = Get-Process -Id {int(pid)} -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1
@@ -1136,7 +1183,8 @@ $hwnd = [Elora.Win32UiaInv]::GetForegroundWindow()
 if ($hwnd -eq [IntPtr]::Zero) { (@{ ok = $false; error_code = 'no_foreground_window' } | ConvertTo-Json -Compress); exit 0 }
 """
 
-    escaped_name = needle.replace("'", "''")
+    escaped_name = _ps_quote(needle)
+    escaped_aid = _ps_quote(aid_needle)
     exact_flag = "$true" if exact else "$false"
     ct_cond = ""
     if canonical_ct:
@@ -1145,19 +1193,22 @@ $condType = New-Object System.Windows.Automation.PropertyCondition([System.Windo
 $cond = New-Object System.Windows.Automation.AndCondition($cond, $condType)
 """
 
-    script = rf"""
+    script = _PS_DPI_PREAMBLE + rf"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 {target_block}
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
 $condEnabled = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsEnabledProperty, $true)
-$cond = $condEnabled
+$condOnscreen = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+$cond = New-Object System.Windows.Automation.AndCondition($condEnabled, $condOnscreen)
 {ct_cond}
 $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
 $needle = '{escaped_name}'.ToLowerInvariant()
+$aidNeedle = '{escaped_aid}'.ToLowerInvariant()
 $exactOnly = {exact_flag}
-$target = $null
+$aidMatch = $null
+$exactMatch = $null
 $partial = $null
 $i = 0
 foreach ($el in $all) {{
@@ -1166,26 +1217,29 @@ foreach ($el in $all) {{
   try {{
     $nm = ([string]$el.Current.Name).Trim().ToLowerInvariant()
     $aid = ([string]$el.Current.AutomationId).Trim().ToLowerInvariant()
-    if ($nm -eq $needle -or $aid -eq $needle) {{ $target = $el; break }}
-    if (-not $exactOnly -and -not $partial -and $nm.Contains($needle)) {{ $partial = $el }}
+    if ($aidNeedle -and $aid -eq $aidNeedle -and (-not $needle -or $nm -eq $needle)) {{ $aidMatch = $el; break }}
+    if ($needle -and $nm -eq $needle -and -not $exactMatch) {{ $exactMatch = $el }}
+    if (-not $exactOnly -and $needle -and -not $partial -and $nm.Contains($needle)) {{ $partial = $el }}
   }} catch {{ continue }}
 }}
-if (-not $target) {{ $target = $partial }}
+$target = if ($aidMatch) {{ $aidMatch }} elseif ($exactMatch) {{ $exactMatch }} else {{ $partial }}
 if (-not $target) {{ (@{{ ok = $false; error_code = 'element_not_found' }} | ConvertTo-Json -Compress); exit 0 }}
+$outName = [string]$target.Current.Name
+if ($outName.Length -gt {_MAX_FIELD_CHARS}) {{ $outName = $outName.Substring(0, {_MAX_FIELD_CHARS}) }}
 $pat = $null
 if ($target.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {{
   $pat.Invoke()
-  (@{{ ok = $true; method = 'uia_invoke'; name = [string]$target.Current.Name }} | ConvertTo-Json -Compress); exit 0
+  (@{{ ok = $true; method = 'uia_invoke'; name = $outName }} | ConvertTo-Json -Compress); exit 0
 }}
 if ($target.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pat)) {{
   $pat.Toggle()
-  (@{{ ok = $true; method = 'uia_toggle'; name = [string]$target.Current.Name }} | ConvertTo-Json -Compress); exit 0
+  (@{{ ok = $true; method = 'uia_toggle'; name = $outName }} | ConvertTo-Json -Compress); exit 0
 }}
 if ($target.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) {{
   $pat.Select()
-  (@{{ ok = $true; method = 'uia_select'; name = [string]$target.Current.Name }} | ConvertTo-Json -Compress); exit 0
+  (@{{ ok = $true; method = 'uia_select'; name = $outName }} | ConvertTo-Json -Compress); exit 0
 }}
-(@{{ ok = $false; error_code = 'pattern_not_supported'; name = [string]$target.Current.Name }} | ConvertTo-Json -Compress)
+(@{{ ok = $false; error_code = 'pattern_not_supported'; name = $outName }} | ConvertTo-Json -Compress)
 """
     runner = ps_runner or _run_ps
     rc, out, err = runner(script, timeout_s=10.0)
@@ -1198,6 +1252,8 @@ if ($target.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern
         return {"ok": False, "error_code": "invalid_uia_json"}
     if not isinstance(res, dict):
         return {"ok": False, "error_code": "invalid_uia_payload"}
+    if "name" in res:
+        res["name"] = _truncate(res["name"], _MAX_FIELD_CHARS)
     return res
 
 
@@ -1275,13 +1331,19 @@ def click_element(
     if prefer_invoke and button == "left" and not double:
         invoker = invoke_fn or (invoke_element if tree_fn is None else None)
         if invoker is not None:
+            if abort_on_user_move and start_pos is not None:
+                ovr = check_user_override(start_pos, cursor_fn=cursor_fn)
+                if ovr.get("override"):
+                    _audit("desktop.click_element", False, name=el.get("name") or needle, error_code="user_override")
+                    return {"ok": False, "error_code": "user_override", "window": win, "element": el, **ovr}
             inv_res = invoker(
-                needle,
-                control_type=control_type,
+                el.get("name") or needle,
+                automation_id=el.get("automation_id") or None,
+                control_type=el.get("control_type") or control_type,
                 pid=target_pid,
                 hwnd=target_hwnd,
                 title_contains=title_contains,
-                exact=exact,
+                exact=True,
             )
             if inv_res.get("ok"):
                 _audit(
@@ -1292,6 +1354,10 @@ def click_element(
                     pid=target_pid,
                 )
                 return {"ok": True, "method": inv_res.get("method", "uia_invoke"), "window": win, "element": el}
+            inv_err = str(inv_res.get("error_code") or "")
+            if inv_err and inv_err != "pattern_not_supported":
+                _audit("desktop.click_element", False, name=el.get("name") or needle, error_code=inv_err)
+                return {"ok": False, "error_code": inv_err, "window": win, "element": el}
 
     # 2. Fallback path: verify foreground & unoccluded point before coordinate click.
     cx = int(el["rect"]["cx"])
@@ -1299,9 +1365,10 @@ def click_element(
 
     check_owner = owner_fn or verify_point_owner
     owner = check_owner(cx, cy, target_hwnd, expected_pid=target_pid)
-    if not owner.get("ok") and auto_focus and target_pid is not None:
-        (focus_fn or focus_window)(pid=target_pid)
-        time.sleep(0.08)
+    if not owner.get("ok") and auto_focus and (target_hwnd or target_pid is not None):
+        f_res = (focus_fn or focus_window)(pid=target_pid, hwnd=target_hwnd)
+        if f_res.get("ok"):
+            time.sleep(0.08)
         owner = check_owner(cx, cy, target_hwnd, expected_pid=target_pid)
     if not owner.get("ok"):
         code = str(owner.get("error_code") or "target_occluded")

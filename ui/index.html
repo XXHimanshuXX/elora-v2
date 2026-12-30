@@ -52,12 +52,12 @@
     <div class="stage-col">
       <div class="topbar">
         <div class="topbar-left">
-          <span class="topbar-view" id="topbar-view">Deck</span>
+          <h1 class="topbar-view" id="topbar-view">Deck</h1>
           <span class="project-pill is-hidden" id="project-pill" title="Active repository context"></span>
         </div>
         <div class="topbar-right">
           <button type="button" id="cmdk-btn" class="btn-quiet btn-cmdk" title="Open Command Palette (Ctrl+K)">Commands <kbd>Ctrl+K</kbd></button>
-          <button type="button" id="pause-daemon-btn" class="btn-quiet" title="Pause or resume background daemon">Pause</button>
+          <button type="button" id="pause-daemon-btn" class="btn-quiet btn-pause" title="Pause or resume background daemon">Pause</button>
           <span id="status-pill" class="pill" role="status" aria-live="polite">Linking…</span>
           <button type="button" id="stop-server-btn" class="btn-halt" title="Stop ELORA server">Halt</button>
         </div>
@@ -129,7 +129,7 @@
 
               <div class="deck-body">
                 <div id="hero" class="hero">
-                  <h1 class="hero-title">Command Deck</h1>
+                  <h2 class="hero-title">Command Deck</h2>
                   <p class="hero-copy">Keep <strong>Tools</strong> on to run shell, Python, file, system, and desktop actions inline. Pin a reliable route in <strong>Brain</strong>, inspect ports and shield posture in <strong>Machine</strong>.</p>
                   <div class="starter-row" role="group" aria-label="Suggested moves">
                     <button type="button" class="starter" data-lane="fast" data-prompt="Check current free RAM and disk space on this PC using system.observe, then report the exact numbers.">
@@ -156,7 +156,7 @@
                   </div>
                 </div>
 
-                <div id="messages" class="messages" aria-live="polite"></div>
+                <div id="messages" class="messages" aria-live="off"></div>
 
                 <div id="thinking" class="thinking is-hidden" aria-live="polite">
                   <span class="thinking-pulse" aria-hidden="true"></span>
@@ -286,7 +286,7 @@
                     <option value="CheckBox">CheckBox</option>
                   </select>
                 </div>
-                <p class="muted-note uia-guard-note">Mouse-move override is always on. Arm hands to inspect or invoke controls.</p>
+                <p class="muted-note uia-guard-note">Mouse-move override is always on. Scanning is read-only; arm hands to invoke or click.</p>
                 <div id="uia-list" class="list-stack uia-list">
                   <p class="muted-note">No element tree scanned yet.</p>
                 </div>
@@ -568,8 +568,8 @@
   <!-- GLOBAL CTRL+K COMMAND PALETTE -->
   <div id="cmdk-backdrop" class="cmdk-backdrop is-hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
     <div class="cmdk-modal plate">
-      <input id="cmdk-input" type="text" class="cmdk-input" placeholder="Type a command…" aria-label="Search commands" autocomplete="off">
-      <div id="cmdk-list" class="cmdk-list"></div>
+      <input id="cmdk-input" name="cmdk-query" type="text" class="cmdk-input" role="combobox" aria-expanded="false" aria-controls="cmdk-list" aria-autocomplete="list" spellcheck="false" placeholder="Type a command…" aria-label="Search commands" autocomplete="off">
+      <div id="cmdk-list" class="cmdk-list" role="listbox"></div>
     </div>
   </div>
 </body>
