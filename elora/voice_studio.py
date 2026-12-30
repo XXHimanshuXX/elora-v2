@@ -1,0 +1,446 @@
+"""ELORA Custom Voice Studio & Independent Speech Engine.
+
+Lets ELORA create, persist, audition, and speak through her own distinct voice
+profiles — 100% locally with zero cloud keys:
+1. Renders base speech via Windows SAPI ``SpFileStream`` (XML SSML pitch/rate/vol).
+2. Shapes the voice identity via ``ffmpeg`` DSP (pitch/formant shift, warmth low
+   shelf, vocal presence EQ, gentle compression/normalization) when ``ffmpeg`` is
+   installed — producing repeatable, genuinely distinct voices from stock SAPI.
+3. Optional ``edge-tts`` backend is auto-detected if installed later.
+4. Stores custom profiles + independent-speech policy (cooldown, quiet hours,
+   event triggers) in ``state/voice_profiles.json`` and saves WAV samples under
+   ``state/voice_samples/`` for live browser playback.
+
+Stdlib + existing Windows COM (pywin32) + optional ffmpeg. Atomic JSON writes.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from elora import voice as base_voice
+
+_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_PROFILES_PATH = _ROOT / "state" / "voice_profiles.json"
+DEFAULT_SAMPLES_DIR = _ROOT / "state" / "voice_samples"
+_SLUG_RE = re.compile(r"[^a-z0-9-]+")
+_CREATE_NO_WINDOW = 0x08000000
+
+_DEFAULT_PROFILES: list[dict[str, Any]] = [
+    {
+        "slug": "elora-core",
+        "name": "ELORA Core",
+        "engine": "sapi-dsp",
+        "base_voice": "Microsoft Zira Desktop - English (United States)",
+        "rate": 1,
+        "pitch_semitones": 1.6,
+        "warmth_db": 3.0,
+        "presence_db": 2.5,
+        "volume": 95,
+        "notes": "Signature bright, warm, lightly mischievous ELORA voice.",
+        "created_at": 0,
+    },
+    {
+        "slug": "elora-calm",
+        "name": "ELORA Calm",
+        "engine": "sapi-dsp",
+        "base_voice": "Microsoft Zira Desktop - English (United States)",
+        "rate": -1,
+        "pitch_semitones": -0.8,
+        "warmth_db": 4.5,
+        "presence_db": 1.0,
+        "volume": 88,
+        "notes": "Low-tempo night presence voice.",
+        "created_at": 0,
+    },
+    {
+        "slug": "elora-alert",
+        "name": "ELORA Alert",
+        "engine": "sapi-dsp",
+        "base_voice": "Microsoft Zira Desktop - English (United States)",
+        "rate": 2,
+        "pitch_semitones": 2.2,
+        "warmth_db": 0.5,
+        "presence_db": 4.0,
+        "volume": 100,
+        "notes": "Crisp autonomous warning & goal completion voice.",
+        "created_at": 0,
+    },
+]
+
+_DEFAULT_AUTONOMY: dict[str, Any] = {
+    "enabled": False,
+    "cooldown_s": 45,
+    "quiet_start_hour": 23,
+    "quiet_end_hour": 7,
+    "triggers": {
+        "goal_done": True,
+        "goal_failed": True,
+        "heal": True,
+        "training_win": True,
+        "low_ram": False,
+    },
+}
+
+_SPEAK_LOCK = threading.Lock()
+_LAST_AUTO_SPEAK_TS = 0.0
+
+
+def _slugify(raw: str) -> str:
+    s = _SLUG_RE.sub("-", str(raw or "").strip().lower()).strip("-")
+    return s[:48] or "custom-voice"
+
+
+def _clamp_num(val: Any, lo: float, hi: float, default: float) -> float:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    if num != num:
+        return default
+    return max(lo, min(hi, num))
+
+
+def _profiles_path(path: Path | None = None) -> Path:
+    if path is not None:
+        return Path(path)
+    env = os.environ.get("ELORA_VOICE_PROFILES", "").strip()
+    return Path(env) if env else DEFAULT_PROFILES_PATH
+
+
+def _samples_dir(path: Path | None = None) -> Path:
+    if path is not None:
+        return Path(path)
+    env = os.environ.get("ELORA_VOICE_SAMPLES", "").strip()
+    return Path(env) if env else DEFAULT_SAMPLES_DIR
+
+
+def _read_store(path: Path | None = None) -> dict[str, Any]:
+    target = _profiles_path(path)
+    if target.is_file():
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("profiles"), list) and data["profiles"]:
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {
+        "active": "elora-core",
+        "profiles": [dict(p) for p in _DEFAULT_PROFILES],
+        "autonomy": json.loads(json.dumps(_DEFAULT_AUTONOMY)),
+    }
+
+
+def _write_store(data: dict[str, Any], path: Path | None = None) -> None:
+    target = _profiles_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=True), encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def list_engines() -> dict[str, bool]:
+    """Detect available local synthesis backends honestly."""
+    return {
+        "sapi": sys.platform == "win32",
+        "ffmpeg_dsp": bool(shutil.which("ffmpeg")),
+        "edge_tts": _has_module("edge_tts"),
+        "piper": _has_module("piper"),
+    }
+
+
+def _has_module(name: str) -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec(name) is not None
+
+
+def get_studio_state(path: Path | None = None) -> dict[str, Any]:
+    store = _read_store(path)
+    active = str(store.get("active") or "")
+    profiles = store.get("profiles") or []
+    if profiles and not any(p.get("slug") == active for p in profiles):
+        active = str(profiles[0]["slug"])
+    autonomy = {**_DEFAULT_AUTONOMY, **(store.get("autonomy") if isinstance(store.get("autonomy"), dict) else {})}
+    triggers = {**_DEFAULT_AUTONOMY["triggers"], **(autonomy.get("triggers") if isinstance(autonomy.get("triggers"), dict) else {})}
+    autonomy["triggers"] = triggers
+    return {
+        "ok": True,
+        "active": active,
+        "profiles": profiles,
+        "autonomy": autonomy,
+        "engines": list_engines(),
+    }
+
+
+def save_profile(spec: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
+    """Create or update a custom voice profile."""
+    name = str(spec.get("name") or "").strip()[:60]
+    if not name:
+        return {"ok": False, "error_code": "missing_name"}
+    slug = _slugify(str(spec.get("slug") or name))
+    profile = {
+        "slug": slug,
+        "name": name,
+        "engine": str(spec.get("engine") or "sapi-dsp").strip()[:24],
+        "base_voice": str(spec.get("base_voice") or "").strip()[:160],
+        "rate": int(round(_clamp_num(spec.get("rate", 0), -10, 10, 0))),
+        "pitch_semitones": round(_clamp_num(spec.get("pitch_semitones", 0.0), -6.0, 6.0, 0.0), 2),
+        "warmth_db": round(_clamp_num(spec.get("warmth_db", 0.0), -6.0, 9.0, 0.0), 1),
+        "presence_db": round(_clamp_num(spec.get("presence_db", 0.0), -6.0, 9.0, 0.0), 1),
+        "volume": int(round(_clamp_num(spec.get("volume", 95), 10, 100, 95))),
+        "notes": str(spec.get("notes") or "").strip()[:200],
+        "created_at": int(time.time()),
+    }
+    store = _read_store(path)
+    profiles = [p for p in store.get("profiles", []) if p.get("slug") != slug]
+    profiles.append(profile)
+    store["profiles"] = profiles
+    if spec.get("activate"):
+        store["active"] = slug
+    _write_store(store, path)
+    return {"ok": True, "profile": profile, "active": store["active"]}
+
+
+def select_profile(slug: str, path: Path | None = None) -> dict[str, Any]:
+    want = _slugify(slug)
+    store = _read_store(path)
+    if not any(p.get("slug") == want for p in store.get("profiles", [])):
+        return {"ok": False, "error_code": "profile_not_found"}
+    store["active"] = want
+    _write_store(store, path)
+    return {"ok": True, "active": want}
+
+
+def delete_profile(slug: str, path: Path | None = None) -> dict[str, Any]:
+    want = _slugify(slug)
+    store = _read_store(path)
+    remaining = [p for p in store.get("profiles", []) if p.get("slug") != want]
+    if len(remaining) == len(store.get("profiles", [])):
+        return {"ok": False, "error_code": "profile_not_found"}
+    if not remaining:
+        return {"ok": False, "error_code": "cannot_delete_last_profile"}
+    store["profiles"] = remaining
+    if store.get("active") == want:
+        store["active"] = str(remaining[0]["slug"])
+    _write_store(store, path)
+    return {"ok": True, "active": store["active"], "count": len(remaining)}
+
+
+def set_autonomy_settings(patch: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
+    store = _read_store(path)
+    cur = {**_DEFAULT_AUTONOMY, **(store.get("autonomy") if isinstance(store.get("autonomy"), dict) else {})}
+    if "enabled" in patch:
+        cur["enabled"] = bool(patch["enabled"])
+    if "cooldown_s" in patch:
+        cur["cooldown_s"] = int(_clamp_num(patch["cooldown_s"], 5, 3600, 45))
+    if "quiet_start_hour" in patch:
+        cur["quiet_start_hour"] = int(_clamp_num(patch["quiet_start_hour"], 0, 23, 23))
+    if "quiet_end_hour" in patch:
+        cur["quiet_end_hour"] = int(_clamp_num(patch["quiet_end_hour"], 0, 23, 7))
+    if isinstance(patch.get("triggers"), dict):
+        trig = {**_DEFAULT_AUTONOMY["triggers"], **(cur.get("triggers") if isinstance(cur.get("triggers"), dict) else {})}
+        for k in _DEFAULT_AUTONOMY["triggers"]:
+            if k in patch["triggers"]:
+                trig[k] = bool(patch["triggers"][k])
+        cur["triggers"] = trig
+    store["autonomy"] = cur
+    _write_store(store, path)
+    return {"ok": True, "autonomy": cur}
+
+
+def get_active_profile(path: Path | None = None, slug: str | None = None) -> dict[str, Any]:
+    state = get_studio_state(path)
+    want = _slugify(slug) if slug else state["active"]
+    for p in state["profiles"]:
+        if p.get("slug") == want:
+            return p
+    return state["profiles"][0]
+
+
+def build_ffmpeg_filter(profile: dict[str, Any]) -> str:
+    """Build deterministic ffmpeg vocal-shaping filter chain for a voice profile."""
+    pitch = _clamp_num(profile.get("pitch_semitones", 0.0), -6.0, 6.0, 0.0)
+    warmth = _clamp_num(profile.get("warmth_db", 0.0), -6.0, 9.0, 0.0)
+    presence = _clamp_num(profile.get("presence_db", 0.0), -6.0, 9.0, 0.0)
+    filters: list[str] = []
+    if abs(pitch) >= 0.05:
+        ratio = round(2.0 ** (pitch / 12.0), 4)
+        inv = round(1.0 / ratio, 4)
+        # Pitch shift preserving tempo via asetrate + atempo + resample.
+        filters.append(f"asetrate=22050*{ratio},aresample=22050,atempo={max(0.5, min(2.0, inv))}")
+    if abs(warmth) >= 0.1:
+        filters.append(f"equalizer=f=180:width_type=o:width=1.4:g={warmth}")
+    if abs(presence) >= 0.1:
+        filters.append(f"equalizer=f=3200:width_type=o:width=1.5:g={presence}")
+    filters.append("highpass=f=70,acompressor=threshold=-18dB:ratio=2.4:attack=10:release=120,loudnorm=I=-16:TP=-1.5:LRA=11")
+    return ",".join(filters)
+
+
+def _render_sapi_wav(text: str, out_wav: Path, profile: dict[str, Any]) -> dict[str, Any]:
+    if sys.platform != "win32":
+        return {"ok": False, "error_code": "windows_only"}
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    with base_voice._com():
+        import win32com.client
+
+        sp = base_voice._sapi_voice()
+        want_voice = str(profile.get("base_voice") or "").strip().lower()
+        if want_voice:
+            voices = sp.GetVoices()
+            for i in range(voices.Count):
+                desc = str(voices.Item(i).GetDescription())
+                if want_voice in desc.lower():
+                    sp.Voice = voices.Item(i)
+                    break
+        sp.Rate = int(round(_clamp_num(profile.get("rate", 0), -10, 10, 0)))
+        sp.Volume = int(round(_clamp_num(profile.get("volume", 95), 10, 100, 95)))
+        stream = win32com.client.Dispatch("SAPI.SpFileStream")
+        fmt = win32com.client.Dispatch("SAPI.SpAudioFormat")
+        fmt.Type = 22  # SAFT22kHz16BitMono
+        stream.Format = fmt
+        stream.Open(str(out_wav), 3, False)  # SSFMCreateForWrite
+        try:
+            sp.AudioOutputStream = stream
+            safe_txt = html.escape(text)
+            sp.Speak(f"<speak>{safe_txt}</speak>", 8)  # SVSFIsXML
+        finally:
+            stream.Close()
+    if not out_wav.is_file() or out_wav.stat().st_size <= 44:
+        return {"ok": False, "error_code": "sapi_render_failed"}
+    return {"ok": True, "path": str(out_wav), "bytes": out_wav.stat().st_size}
+
+
+def synthesize_profile(
+    text: str,
+    *,
+    slug: str | None = None,
+    profiles_path: Path | None = None,
+    samples_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Synthesize text to a shaped WAV file using the selected custom voice profile."""
+    clean = str(text or "").strip()[:1500]
+    if not clean:
+        return {"ok": False, "error_code": "empty_text"}
+    profile = get_active_profile(profiles_path, slug=slug)
+    out_dir = _samples_dir(samples_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    raw_wav = out_dir / f".{profile['slug']}.raw.wav"
+    final_wav = out_dir / f"{profile['slug']}.wav"
+
+    raw_res = _render_sapi_wav(clean, raw_wav, profile)
+    if not raw_res.get("ok"):
+        return raw_res
+
+    ffmpeg = shutil.which("ffmpeg")
+    dsp_applied = False
+    if ffmpeg:
+        af = build_ffmpeg_filter(profile)
+        try:
+            proc = subprocess.run(
+                [ffmpeg, "-y", "-i", str(raw_wav), "-af", af, "-ar", "22050", "-ac", "1", str(final_wav)],
+                capture_output=True,
+                text=True,
+                timeout=20.0,
+                creationflags=_CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+            if proc.returncode == 0 and final_wav.is_file() and final_wav.stat().st_size > 44:
+                dsp_applied = True
+        except (OSError, subprocess.TimeoutExpired):
+            dsp_applied = False
+    if not dsp_applied:
+        os.replace(raw_wav, final_wav)
+    else:
+        raw_wav.unlink(missing_ok=True)
+
+    return {
+        "ok": True,
+        "slug": profile["slug"],
+        "name": profile["name"],
+        "dsp_applied": dsp_applied,
+        "path": str(final_wav),
+        "bytes": final_wav.stat().st_size,
+        "ts": int(time.time()),
+    }
+
+
+def play_wav(wav_path: Path) -> dict[str, Any]:
+    """Play a synthesized WAV file locally on Windows speakers (stdlib winsound)."""
+    p = Path(wav_path)
+    if not p.is_file():
+        return {"ok": False, "error_code": "sample_not_found"}
+    if sys.platform != "win32":
+        return {"ok": False, "error_code": "windows_only"}
+    import winsound
+
+    with _SPEAK_LOCK:
+        winsound.PlaySound(str(p), winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+    return {"ok": True, "played": str(p)}
+
+
+def speak_with_profile(
+    text: str,
+    *,
+    slug: str | None = None,
+    profiles_path: Path | None = None,
+    samples_dir: Path | None = None,
+    play: bool = True,
+) -> dict[str, Any]:
+    res = synthesize_profile(text, slug=slug, profiles_path=profiles_path, samples_dir=samples_dir)
+    if not res.get("ok"):
+        return res
+    if play:
+        pl = play_wav(Path(res["path"]))
+        res["played"] = bool(pl.get("ok"))
+    return res
+
+
+def in_quiet_hours(hour: int, start_hour: int, end_hour: int) -> bool:
+    h = int(hour) % 24
+    s = int(start_hour) % 24
+    e = int(end_hour) % 24
+    if s == e:
+        return False
+    if s < e:
+        return s <= h < e
+    return h >= s or h < e
+
+
+def announce_autonomous(
+    event_kind: str,
+    text: str,
+    *,
+    profiles_path: Path | None = None,
+    now_ts: float | None = None,
+    current_hour: int | None = None,
+    speak_fn=None,
+) -> dict[str, Any]:
+    """Speak independently on autonomous events when enabled, outside quiet hours, and off cooldown."""
+    global _LAST_AUTO_SPEAK_TS
+    state = get_studio_state(profiles_path)
+    auto = state["autonomy"]
+    if not auto.get("enabled"):
+        return {"ok": False, "skipped": "autonomy_disabled"}
+    if not auto.get("triggers", {}).get(event_kind, False):
+        return {"ok": False, "skipped": "trigger_disabled"}
+    hour = time.localtime().tm_hour if current_hour is None else int(current_hour)
+    if in_quiet_hours(hour, int(auto.get("quiet_start_hour", 23)), int(auto.get("quiet_end_hour", 7))):
+        return {"ok": False, "skipped": "quiet_hours"}
+    now = time.time() if now_ts is None else float(now_ts)
+    cooldown = max(5, int(auto.get("cooldown_s", 45)))
+    if _LAST_AUTO_SPEAK_TS and (now - _LAST_AUTO_SPEAK_TS) < cooldown:
+        return {"ok": False, "skipped": "cooldown"}
+    _LAST_AUTO_SPEAK_TS = now
+    fn = speak_fn or speak_with_profile
+    res = fn(text, slug=state["active"], profiles_path=profiles_path, play=True)
+    return {"ok": bool(res.get("ok")), "event": event_kind, **res}

@@ -417,6 +417,8 @@
       loadDefense();
       loadOps();
       loadMemory();
+      loadVoiceStudio();
+      loadTraining();
     }
     if (name === "hands") loadWindows();
   }
@@ -870,7 +872,7 @@
     authFetch("/api/voice/speak", {
       method: "POST",
       headers: apiHeaders(true),
-      body: JSON.stringify({ text: clean }),
+      body: JSON.stringify({ text: clean, use_profile: true }),
     })
       .then((resp) => resp.json())
       .then((data) => {
@@ -2595,11 +2597,299 @@
     });
   }
 
+  // Voice Studio & Autonomous Self-Training Lab
+  const vsEnginesNote = document.getElementById("vs-engines-note");
+  const vsAutoToggle = document.getElementById("vs-auto-toggle");
+  const vsProfilesList = document.getElementById("vs-profiles-list");
+  const vsCreateForm = document.getElementById("vs-create-form");
+  const vsNameInput = document.getElementById("vs-name-input");
+  const vsPitchRange = document.getElementById("vs-pitch-range");
+  const vsPitchVal = document.getElementById("vs-pitch-val");
+  const vsWarmthRange = document.getElementById("vs-warmth-range");
+  const vsWarmthVal = document.getElementById("vs-warmth-val");
+  const vsPresenceRange = document.getElementById("vs-presence-range");
+  const vsPresenceVal = document.getElementById("vs-presence-val");
+  const vsRateRange = document.getElementById("vs-rate-range");
+  const vsRateVal = document.getElementById("vs-rate-val");
+
+  const trainingSummary = document.getElementById("training-summary");
+  const trainingAutoToggle = document.getElementById("training-auto-toggle");
+  const trainingRunBtn = document.getElementById("training-run-btn");
+  const trainingBadges = document.getElementById("training-badges");
+  const trainingWeaknesses = document.getElementById("training-weaknesses");
+  const trainingHistory = document.getElementById("training-history");
+
+  for (const [rng, lbl] of [[vsPitchRange, vsPitchVal], [vsWarmthRange, vsWarmthVal], [vsPresenceRange, vsPresenceVal], [vsRateRange, vsRateVal]]) {
+    if (rng && lbl) rng.addEventListener("input", () => { lbl.textContent = rng.value; });
+  }
+
+  async function loadVoiceStudio() {
+    if (!vsProfilesList) return;
+    try {
+      const res = await apiJson("/api/voice/studio", { method: "GET", headers: apiHeaders(false) });
+      if (res.authFailed || !res.ok) return;
+      const d = res.data;
+      const eng = d.engines || {};
+      if (vsEnginesNote) {
+        const activeEng = [
+          eng.sapi ? "SAPI" : null,
+          eng.ffmpeg_dsp ? "ffmpeg DSP" : null,
+          eng.edge_tts ? "edge-tts" : null,
+          eng.piper ? "piper" : null,
+        ].filter(Boolean).join(" + ") || "No local engine";
+        vsEnginesNote.textContent = `Active synthesis stack: ${activeEng}`;
+      }
+      if (vsAutoToggle) vsAutoToggle.checked = Boolean((d.autonomy || {}).enabled);
+      clearEl(vsProfilesList);
+      for (const p of d.profiles || []) {
+        const isActive = p.slug === d.active;
+        const row = document.createElement("div");
+        row.className = `vs-profile-row${isActive ? " is-active" : ""}`;
+        const meta = document.createElement("div");
+        meta.className = "vs-profile-meta";
+        const nm = document.createElement("div");
+        nm.className = "vs-profile-name";
+        nm.textContent = `${p.name}${isActive ? " · active" : ""}`;
+        const spec = document.createElement("div");
+        spec.className = "vs-profile-spec";
+        spec.textContent = `pitch ${p.pitch_semitones >= 0 ? "+" : ""}${p.pitch_semitones} st · warmth ${p.warmth_db} dB · presence ${p.presence_db} dB · rate ${p.rate}`;
+        meta.appendChild(nm);
+        meta.appendChild(spec);
+        const acts = document.createElement("div");
+        acts.className = "ops-row-actions";
+        const testBtn = document.createElement("button");
+        testBtn.type = "button";
+        testBtn.className = "btn-quiet";
+        testBtn.textContent = "Speak";
+        testBtn.addEventListener("click", async () => {
+          testBtn.disabled = true;
+          try {
+            const rr = await apiJson("/api/voice/studio/render", {
+              method: "POST",
+              headers: apiHeaders(true),
+              body: JSON.stringify({ slug: p.slug, text: `I am ${p.name}. Autonomous voice synthesis online.`, play: true }),
+            });
+            if (rr.authFailed) return;
+            showBanner(rr.ok ? `Spoke via ${p.name}${rr.data.dsp_applied ? " (ffmpeg DSP)" : ""}.` : `Voice render failed: ${rr.data.error_code || rr.status}`, !rr.ok);
+          } finally {
+            testBtn.disabled = false;
+          }
+        });
+        acts.appendChild(testBtn);
+        if (!isActive) {
+          const useBtn = document.createElement("button");
+          useBtn.type = "button";
+          useBtn.className = "btn-subtle";
+          useBtn.textContent = "Use";
+          useBtn.addEventListener("click", async () => {
+            const sr = await apiJson("/api/voice/studio/select", {
+              method: "POST",
+              headers: apiHeaders(true),
+              body: JSON.stringify({ slug: p.slug }),
+            });
+            if (sr.ok) {
+              showBanner(`Active voice: ${p.name}`, false);
+              loadVoiceStudio();
+            }
+          });
+          acts.appendChild(useBtn);
+        }
+        if ((d.profiles || []).length > 1) {
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "btn-quiet";
+          delBtn.textContent = "Delete";
+          armConfirm(delBtn, "Delete", "Confirm?", async () => {
+            const dr = await apiJson("/api/voice/studio/delete", {
+              method: "POST",
+              headers: apiHeaders(true),
+              body: JSON.stringify({ slug: p.slug }),
+            });
+            if (dr.ok) {
+              showBanner(`Deleted voice profile: ${p.name}`, false);
+              loadVoiceStudio();
+            }
+          });
+          acts.appendChild(delBtn);
+        }
+        row.appendChild(meta);
+        row.appendChild(acts);
+        vsProfilesList.appendChild(row);
+      }
+    } catch (_e) { console.warn("ELORA voice studio:", _e); }
+  }
+
+  if (vsAutoToggle) {
+    vsAutoToggle.addEventListener("change", async () => {
+      try {
+        const res = await apiJson("/api/voice/studio/autonomy", {
+          method: "POST",
+          headers: apiHeaders(true),
+          body: JSON.stringify({ enabled: Boolean(vsAutoToggle.checked) }),
+        });
+        if (res.ok) showBanner(vsAutoToggle.checked ? "Autonomous speech enabled (quiet hours 23:00–07:00)." : "Autonomous speech paused.", false);
+      } catch (_e) { console.warn("ELORA voice autonomy:", _e); }
+    });
+  }
+
+  if (vsCreateForm && vsNameInput) {
+    vsCreateForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = vsNameInput.value.trim();
+      if (!name) return;
+      try {
+        const res = await apiJson("/api/voice/studio/save", {
+          method: "POST",
+          headers: apiHeaders(true),
+          body: JSON.stringify({
+            name,
+            base_voice: ttsVoiceSelect ? ttsVoiceSelect.value : "Microsoft Zira Desktop - English (United States)",
+            pitch_semitones: vsPitchRange ? Number(vsPitchRange.value) : 0,
+            warmth_db: vsWarmthRange ? Number(vsWarmthRange.value) : 0,
+            presence_db: vsPresenceRange ? Number(vsPresenceRange.value) : 0,
+            rate: vsRateRange ? Number(vsRateRange.value) : 0,
+            activate: true,
+          }),
+        });
+        if (res.ok) {
+          vsNameInput.value = "";
+          showBanner(`Created & activated custom voice: ${name}`, false);
+          loadVoiceStudio();
+        } else {
+          showBanner(`Could not save voice: ${res.data.error_code || res.status}`, true);
+        }
+      } catch (_e) { console.warn("ELORA save voice:", _e); }
+    });
+  }
+
+  async function loadTraining() {
+    if (!trainingWeaknesses || !trainingHistory) return;
+    try {
+      const res = await apiJson("/api/training", { method: "GET", headers: apiHeaders(false) });
+      if (res.authFailed || !res.ok) return;
+      const d = res.data;
+      const cfg = d.config || {};
+      if (trainingAutoToggle) trainingAutoToggle.checked = Boolean(cfg.enabled);
+      if (trainingSummary) {
+        trainingSummary.textContent = `${fmtNum.format(d.runs || 0)} training run(s) · ${fmtNum.format(d.promoted_runs || 0)} promoted · auto-train every ${Math.round((cfg.interval_s || 21600) / 3600)}h.`;
+      }
+      if (trainingBadges) {
+        clearEl(trainingBadges);
+        const latest = d.latest;
+        const defs = [
+          [cfg.enabled ? "Auto-train: ON" : "Auto-train: OFF", cfg.enabled ? "state-live" : "state-off"],
+          [latest ? `Latest delta: ${latest.delta >= 0 ? "+" : ""}${Math.round(latest.delta * 100)}%` : "Latest delta: none", latest && latest.delta > 0 ? "state-live" : "state-cool"],
+        ];
+        for (const [label, cls] of defs) {
+          const b = document.createElement("span");
+          b.className = `state-badge ${cls}`;
+          b.textContent = label;
+          trainingBadges.appendChild(b);
+        }
+      }
+      clearEl(trainingWeaknesses);
+      const weak = d.weaknesses || {};
+      const items = [
+        ...(weak.weak_origins || []).map((w) => ({ head: `origin · ${w.origin} (${w.failures} fail)`, body: w.sample_error || w.sample_title || "Recurring failure" })),
+        ...(weak.degraded_routes || []).map((r) => ({ head: `route · ${r.route} (${Math.round(r.ok_rate * 100)}% ok)`, body: `${r.calls} recent calls` })),
+      ];
+      if (items.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No weak origins or degraded routes detected.";
+        trainingWeaknesses.appendChild(p);
+      } else {
+        for (const it of items.slice(0, 6)) {
+          const row = document.createElement("div");
+          row.className = "ops-row";
+          const top = document.createElement("div");
+          top.className = "ops-row-top";
+          top.textContent = it.head;
+          const body = document.createElement("div");
+          body.className = "ops-row-title";
+          body.textContent = it.body;
+          row.appendChild(top);
+          row.appendChild(body);
+          trainingWeaknesses.appendChild(row);
+        }
+      }
+      clearEl(trainingHistory);
+      const hist = d.history || [];
+      if (hist.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No training runs yet — press Run training cycle to measure A/B learning gain.";
+        trainingHistory.appendChild(p);
+      } else {
+        for (const h of hist.slice(0, 6)) {
+          const row = document.createElement("div");
+          row.className = "ops-row";
+          const top = document.createElement("div");
+          top.className = "ops-row-top";
+          top.textContent = `${timeFmt.format(new Date((h.ts || 0) * 1000))} · ${h.promoted ? "PROMOTED" : "REJECTED"}`;
+          const body = document.createElement("div");
+          body.className = "ops-row-title";
+          body.textContent = `Baseline ${Math.round((h.baseline_rate || 0) * 100)}% → Treatment ${Math.round((h.treatment_rate || 0) * 100)}% (delta ${h.delta >= 0 ? "+" : ""}${Math.round((h.delta || 0) * 100)}%)`;
+          row.appendChild(top);
+          row.appendChild(body);
+          trainingHistory.appendChild(row);
+        }
+      }
+    } catch (_e) { console.warn("ELORA training load:", _e); }
+  }
+
+  if (trainingAutoToggle) {
+    trainingAutoToggle.addEventListener("change", async () => {
+      try {
+        const res = await apiJson("/api/training/toggle", {
+          method: "POST",
+          headers: apiHeaders(true),
+          body: JSON.stringify({ enabled: Boolean(trainingAutoToggle.checked) }),
+        });
+        if (res.ok) {
+          showBanner(trainingAutoToggle.checked ? "Autonomous self-training enabled (daemon will run periodic A/B cycles)." : "Autonomous self-training paused.", false);
+          loadTraining();
+        }
+      } catch (_e) { console.warn("ELORA training toggle:", _e); }
+    });
+  }
+
+  if (trainingRunBtn) {
+    trainingRunBtn.addEventListener("click", async () => {
+      trainingRunBtn.disabled = true;
+      trainingRunBtn.textContent = "Training…";
+      showBanner("Running live A/B self-training cycle (this calls your free lanes)…", false);
+      try {
+        const res = await apiJson("/api/training/run", {
+          method: "POST",
+          headers: apiHeaders(true),
+          body: "{}",
+        });
+        if (res.authFailed) return;
+        if (res.ok) {
+          const d = res.data;
+          showBanner(`Training done: baseline ${Math.round((d.baseline_rate || 0) * 100)}% → treatment ${Math.round((d.treatment_rate || 0) * 100)}% (${d.promoted ? "promoted" : "not promoted"}).`, !d.promoted);
+          loadTraining();
+          refreshVitals();
+        } else {
+          showBanner(`Training failed: ${res.data.error_code || res.status}`, true);
+        }
+      } catch (_e) {
+        showBanner("Training request failed. Check server connection.", true);
+      } finally {
+        trainingRunBtn.disabled = false;
+        trainingRunBtn.textContent = "Run training cycle";
+      }
+    });
+  }
+
   const initialHash = (window.location.hash || "").replace(/^#/, "");
   if (initialHash && views[initialHash]) switchView(initialHash);
   loadProject();
   loadDaemonPause();
   populateTtsVoices();
   refreshVitals();
+  loadVoiceStudio();
+  loadTraining();
   setInterval(refreshVitals, 20000);
 })();

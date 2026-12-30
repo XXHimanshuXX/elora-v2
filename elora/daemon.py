@@ -331,6 +331,19 @@ class Daemon:
                 )
         except Exception:
             pass
+        try:
+            from elora.trainer import SelfTrainer
+
+            trainer = SelfTrainer(state_dir.parent, state_dir=state_dir)
+            if trainer.is_due():
+                self.queue.enqueue(
+                    "Run an autonomous self-training A/B benchmark cycle and consolidate winning lessons.",
+                    lane="reasoning",
+                    origin="self-training",
+                )
+                trainer.save_config({})
+        except Exception:
+            pass
         # Pick up goals queued by another process (daemon add) before choosing work.
         self.queue.refresh()
         goal = self.queue.next_queued()
@@ -358,6 +371,17 @@ class Daemon:
             error = str(result.get("error") or result.get("blocked") or status or "executor returned no status")
             self.queue.fail(claimed["id"], error, permanent=_is_permanent_failure(error))
             outcome = "failed"
+        try:
+            from elora import voice_studio
+
+            msg = (
+                f"Goal completed: {str(claimed.get('title') or '')[:80]}"
+                if outcome == "done"
+                else f"Goal failed: {str(claimed.get('title') or '')[:80]}"
+            )
+            voice_studio.announce_autonomous("goal_done" if outcome == "done" else "goal_failed", msg)
+        except Exception:
+            pass
         after = self.queue.get(claimed["id"]) or {}
         self.cycles += 1
         self._write_status(last_outcome=outcome, last_goal=claimed["id"], **extra)

@@ -583,7 +583,7 @@
                 </div>
                 <div class="voice-controls-row">
                   <div class="toolbar-field voice-field">
-                    <label class="field-label" for="tts-voice-select">TTS voice</label>
+                    <label class="field-label" for="tts-voice-select">Base SAPI voice</label>
                     <select id="tts-voice-select" name="tts-voice" autocomplete="off" class="select-input"><option value="">System default</option></select>
                   </div>
                   <div class="toolbar-field voice-field">
@@ -591,6 +591,74 @@
                     <input id="tts-rate-range" name="tts-rate" type="range" min="-5" max="5" step="1" value="0">
                   </div>
                   <button type="button" id="tts-save-btn" class="btn-subtle">Save &amp; test</button>
+                </div>
+
+                <div class="studio-divider"></div>
+                <div class="panel-head studio-subhead">
+                  <div class="panel-head-text">
+                    <h3 class="control-title">Custom voice profiles</h3>
+                    <p class="muted-note" id="vs-engines-note">Local SAPI + ffmpeg DSP voice shaping (zero cloud keys required).</p>
+                  </div>
+                  <label class="switch-chip" for="vs-auto-toggle" title="Allow ELORA to speak independently on autonomous events">
+                    <input type="checkbox" id="vs-auto-toggle">
+                    <span class="switch-dot" aria-hidden="true"></span>
+                    <span>Speak autonomously</span>
+                  </label>
+                </div>
+                <div id="vs-profiles-list" class="list-stack vs-profiles-list">
+                  <p class="muted-note">Loading voice profiles…</p>
+                </div>
+                <form id="vs-create-form" class="vs-create-form" autocomplete="off">
+                  <input id="vs-name-input" name="vs-name" type="text" class="text-input" placeholder="New voice name (e.g. ELORA Velvet)…" aria-label="Custom voice name" required>
+                  <div class="vs-sliders">
+                    <label class="toolbar-field">
+                      <span class="field-label">Pitch (<span id="vs-pitch-val">1.6</span> st)</span>
+                      <input id="vs-pitch-range" name="vs-pitch" type="range" min="-6" max="6" step="0.2" value="1.6">
+                    </label>
+                    <label class="toolbar-field">
+                      <span class="field-label">Warmth (<span id="vs-warmth-val">3.0</span> dB)</span>
+                      <input id="vs-warmth-range" name="vs-warmth" type="range" min="-6" max="9" step="0.5" value="3">
+                    </label>
+                    <label class="toolbar-field">
+                      <span class="field-label">Presence (<span id="vs-presence-val">2.5</span> dB)</span>
+                      <input id="vs-presence-range" name="vs-presence" type="range" min="-6" max="9" step="0.5" value="2.5">
+                    </label>
+                    <label class="toolbar-field">
+                      <span class="field-label">Tempo (<span id="vs-rate-val">1</span>)</span>
+                      <input id="vs-rate-range" name="vs-rate" type="range" min="-5" max="5" step="1" value="1">
+                    </label>
+                  </div>
+                  <div class="memory-add-actions">
+                    <button type="submit" id="vs-save-btn" class="btn-primary">Create &amp; activate voice</button>
+                  </div>
+                </form>
+              </section>
+
+              <section class="plate ops-panel" id="training-panel" aria-labelledby="training-title">
+                <div class="panel-head">
+                  <div class="panel-head-text">
+                    <h2 class="panel-title" id="training-title">Autonomous Self-Training Lab</h2>
+                    <p class="panel-sub" id="training-summary">Detects failing origins &amp; degraded routes, runs A/B benchmarks, and promotes only winning lessons.</p>
+                  </div>
+                  <div class="head-actions">
+                    <label class="switch-chip" for="training-auto-toggle" title="Schedule periodic autonomous self-training inside the daemon">
+                      <input type="checkbox" id="training-auto-toggle">
+                      <span class="switch-dot" aria-hidden="true"></span>
+                      <span>Auto-train</span>
+                    </label>
+                    <button type="button" id="training-run-btn" class="btn-primary">Run training cycle</button>
+                  </div>
+                </div>
+                <div id="training-badges" class="chip-row"></div>
+                <div class="ops-columns">
+                  <div>
+                    <h3 class="control-title">Detected weaknesses</h3>
+                    <div id="training-weaknesses" class="list-stack"><p class="muted-note">Scanning episodes &amp; ledger…</p></div>
+                  </div>
+                  <div>
+                    <h3 class="control-title">Training history</h3>
+                    <div id="training-history" class="list-stack"><p class="muted-note">No training runs yet.</p></div>
+                  </div>
                 </div>
               </section>
             </div>

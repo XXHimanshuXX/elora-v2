@@ -47,6 +47,8 @@ from elora.observatory import collect_observatory
 from elora.persona import build_system_prompt
 from elora.planner import decompose_goal, judge_result
 from elora import voice as voice_mod
+from elora import voice_studio
+from elora.trainer import SelfTrainer
 from elora.defense import DefenseAudit
 from elora.router import RequestPolicy, Router, redact_secrets
 from elora.self_extension import SelfExtensionHarness
@@ -371,6 +373,8 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/connectors": self._handle_connectors_get,
             "/api/project": self._handle_project_get,
             "/api/backups": self._handle_backups_get,
+            "/api/voice/studio": self._handle_voice_studio_get,
+            "/api/training": self._handle_training_get,
         }
         if path in get_routes:
             if not self._check_api_auth(require_origin=False):
@@ -391,6 +395,13 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/voice/device",
             "/api/voice/level",
             "/api/voice/tts",
+            "/api/voice/studio/save",
+            "/api/voice/studio/select",
+            "/api/voice/studio/delete",
+            "/api/voice/studio/autonomy",
+            "/api/voice/studio/render",
+            "/api/training/toggle",
+            "/api/training/run",
             "/api/goals",
             "/api/memory/delete",
             "/api/approvals/decide",
@@ -501,6 +512,13 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/backup": self._handle_backup_create,
             "/api/voice/level": self._handle_voice_level,
             "/api/voice/tts": self._handle_voice_tts,
+            "/api/voice/studio/save": self._handle_voice_studio_save,
+            "/api/voice/studio/select": self._handle_voice_studio_select,
+            "/api/voice/studio/delete": self._handle_voice_studio_delete,
+            "/api/voice/studio/autonomy": self._handle_voice_studio_autonomy,
+            "/api/voice/studio/render": self._handle_voice_studio_render,
+            "/api/training/toggle": self._handle_training_toggle,
+            "/api/training/run": self._handle_training_run,
         }
         if path in post_routes:
             if not self._check_api_auth(require_origin=True):
@@ -523,6 +541,8 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/connectors",
             "/api/project",
             "/api/backups",
+            "/api/voice/studio",
+            "/api/training",
         ):
             self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "GET"})
             return
@@ -1016,6 +1036,81 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             voice_name=(str(voice_name) if voice_name is not None else None),
             rate=rate_i,
         )
+        self._send_json(200, res)
+
+    def _handle_voice_studio_get(self) -> None:
+        self._send_json(200, voice_studio.get_studio_state())
+
+    def _handle_voice_studio_save(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        res = voice_studio.save_profile(data)
+        self._send_json(200 if res.get("ok") else 400, res)
+
+    def _handle_voice_studio_select(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        res = voice_studio.select_profile(str(data.get("slug") or ""))
+        self._send_json(200 if res.get("ok") else 404, res)
+
+    def _handle_voice_studio_delete(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        res = voice_studio.delete_profile(str(data.get("slug") or ""))
+        self._send_json(200 if res.get("ok") else 400, res)
+
+    def _handle_voice_studio_autonomy(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        res = voice_studio.set_autonomy_settings(data)
+        self._send_json(200, res)
+
+    def _handle_voice_studio_render(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        text = str(data.get("text") or "I am ELORA. Autonomous voice check complete.").strip()[:1500]
+        slug = str(data.get("slug") or "").strip() or None
+        play = bool(data.get("play", True))
+        res = voice_studio.speak_with_profile(text, slug=slug, play=play)
+        self._send_json(200 if res.get("ok") else 400, res)
+
+    def _handle_training_get(self) -> None:
+        trainer = SelfTrainer(self._repo_root(), state_dir=self._state_dir())
+        self._send_json(200, trainer.status())
+
+    def _handle_training_toggle(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        trainer = SelfTrainer(self._repo_root(), state_dir=self._state_dir())
+        cfg = trainer.save_config(data)
+        self._send_json(200, {"ok": True, "config": cfg})
+
+    def _handle_training_run(self) -> None:
+        trainer = SelfTrainer(self._repo_root(), state_dir=self._state_dir())
+        reg = build_default_registry()
+        reg.load_integrated(self._repo_root() / "tmp" / "candidates")
+        base_prompt = build_system_prompt(self.server.persona_path, profile_path=self.server.profile_path)
+        req_policy = self.server.request_policy
+
+        from elora.benchmark import make_run_goal_runner
+
+        _run_probe = make_run_goal_runner(self.server.router, reg, self.server.policy, req_policy)
+
+        res = trainer.run_cycle(_run_probe, base_prompt=base_prompt)
+        try:
+            if res.get("promoted"):
+                voice_studio.announce_autonomous(
+                    "training_win",
+                    f"Self-training complete. Promoted improved lessons with delta {res.get('delta', 0)}.",
+                )
+        except Exception:
+            pass
         self._send_json(200, res)
 
     def _handle_chat_stream(self) -> None:
@@ -1576,12 +1671,15 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error_code": "invalid_rate"})
             return
         try:
-            res = voice_mod.speak(
-                text,
-                voice_name=(voice_name or None),
-                rate=max(-10, min(10, rate_raw)),
-                wait=True,
-            )
+            if data.get("use_profile") is True:
+                res = voice_studio.speak_with_profile(text, slug=voice_name or None, play=True)
+            else:
+                res = voice_mod.speak(
+                    text,
+                    voice_name=(voice_name or None),
+                    rate=max(-10, min(10, rate_raw)),
+                    wait=True,
+                )
         except Exception:
             self._send_json(500, {"ok": False, "error_code": "voice_error"})
             return

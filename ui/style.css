@@ -3272,6 +3272,73 @@ body {
   }
 }
 
+/* Voice Studio & Autonomous Self-Training Lab */
+.studio-divider {
+  height: 1px;
+  background: var(--line);
+  margin: 18px 0 14px;
+}
+
+.studio-subhead {
+  margin-bottom: 10px;
+}
+
+.vs-profiles-list {
+  margin-bottom: 14px;
+}
+
+.vs-profile-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(17, 24, 36, 0.45);
+}
+
+.vs-profile-row.is-active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.vs-profile-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.vs-profile-name {
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: var(--text);
+}
+
+.vs-profile-spec {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.vs-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.vs-sliders {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 14px;
+}
+
+#training-panel {
+  border-top: 2px solid var(--aura);
+}
+
 /* ---------- Reduced motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {
