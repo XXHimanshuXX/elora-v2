@@ -434,13 +434,20 @@ def speak_with_profile(
     profiles_path: Path | None = None,
     samples_dir: Path | None = None,
     play: bool = True,
+    play_async: bool = False,
 ) -> dict[str, Any]:
     res = synthesize_profile(text, slug=slug, profiles_path=profiles_path, samples_dir=samples_dir)
     if not res.get("ok"):
         return res
     if play:
-        pl = play_wav(Path(res["path"]))
-        res["played"] = bool(pl.get("ok"))
+        wav_path = Path(res["path"])
+        if play_async:
+            threading.Thread(target=play_wav, args=(wav_path,), name="elora-voice-play", daemon=True).start()
+            res["played"] = True
+            res["async"] = True
+        else:
+            pl = play_wav(wav_path)
+            res["played"] = bool(pl.get("ok"))
     return res
 
 

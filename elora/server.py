@@ -15,7 +15,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from elora.builder import BuildError, Builder
@@ -62,6 +62,7 @@ CSP_HEADER = (
 TOKEN_PLACEHOLDER = "__ELORA_TOKEN__"
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _TRAINING_LOCK = threading.Lock()
+_TRAINING_STATE: dict[str, Any] = {"running": False, "started_at": 0, "last_error": ""}
 _STATIC_ALLOWLIST: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -1077,12 +1078,16 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
         text = str(data.get("text") or "I am ELORA. Autonomous voice check complete.").strip()[:1500]
         slug = str(data.get("slug") or "").strip() or None
         play = bool(data.get("play", True))
-        res = voice_studio.speak_with_profile(text, slug=slug, play=play)
+        res = voice_studio.speak_with_profile(text, slug=slug, play=play, play_async=True)
         self._send_json(200 if res.get("ok") else 400, res)
 
     def _handle_training_get(self) -> None:
         trainer = SelfTrainer(self._repo_root(), state_dir=self._state_dir())
-        self._send_json(200, trainer.status())
+        st = trainer.status()
+        st["running"] = bool(_TRAINING_STATE["running"])
+        st["started_at"] = int(_TRAINING_STATE["started_at"])
+        st["last_error"] = str(_TRAINING_STATE["last_error"])
+        self._send_json(200, st)
 
     def _handle_training_toggle(self) -> None:
         data = self._read_json_body()
@@ -1094,33 +1099,45 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_training_run(self) -> None:
         if not _TRAINING_LOCK.acquire(blocking=False):
-            self._send_json(409, {"ok": False, "error_code": "training_in_progress"})
+            self._send_json(409, {"ok": False, "error_code": "training_in_progress", "running": True})
             return
-        try:
-            trainer = SelfTrainer(self._repo_root(), state_dir=self._state_dir())
-            reg = build_default_registry()
-            reg.load_integrated(self._repo_root() / "tmp" / "candidates")
-            base_prompt = build_system_prompt(self.server.persona_path, profile_path=self.server.profile_path)
-            req_policy = self.server.request_policy
+        repo_root = self._repo_root()
+        state_dir = self._state_dir()
+        persona_path = self.server.persona_path
+        profile_path = self.server.profile_path
+        router = self.server.router
+        policy = self.server.policy
+        req_policy = self.server.request_policy
+        _TRAINING_STATE["running"] = True
+        _TRAINING_STATE["started_at"] = int(time.time())
+        _TRAINING_STATE["last_error"] = ""
 
-            from elora.benchmark import make_run_goal_runner
-
-            _run_probe = make_run_goal_runner(self.server.router, reg, self.server.policy, req_policy)
-
-            res = trainer.run_cycle(_run_probe, base_prompt=base_prompt)
+        def _worker() -> None:
             try:
-                if res.get("promoted"):
-                    voice_studio.announce_autonomous(
-                        "training_win",
-                        f"Self-training complete. Promoted improved lessons with delta {res.get('delta', 0)}.",
-                    )
-            except Exception:
-                pass
-            self._send_json(200, res)
-        except Exception as exc:
-            self._send_json(500, {"ok": False, "error_code": f"training_error:{type(exc).__name__}"})
-        finally:
-            _TRAINING_LOCK.release()
+                trainer = SelfTrainer(repo_root, state_dir=state_dir)
+                reg = build_default_registry()
+                reg.load_integrated(repo_root / "tmp" / "candidates")
+                base_prompt = build_system_prompt(persona_path, profile_path=profile_path)
+                from elora.benchmark import make_run_goal_runner
+
+                _run_probe = make_run_goal_runner(router, reg, policy, req_policy)
+                res = trainer.run_cycle(_run_probe, base_prompt=base_prompt)
+                try:
+                    if res.get("promoted"):
+                        voice_studio.announce_autonomous(
+                            "training_win",
+                            f"Self-training complete. Promoted improved lessons with delta {res.get('delta', 0)}.",
+                        )
+                except Exception:
+                    pass
+            except Exception as exc:
+                _TRAINING_STATE["last_error"] = redact_secrets(f"{type(exc).__name__}: {exc}")[:200]
+            finally:
+                _TRAINING_STATE["running"] = False
+                _TRAINING_LOCK.release()
+
+        threading.Thread(target=_worker, name="elora-self-trainer", daemon=True).start()
+        self._send_json(202, {"ok": True, "started": True, "running": True, "started_at": _TRAINING_STATE["started_at"]})
 
     def _handle_chat_stream(self) -> None:
         """NDJSON live progress stream for Deck chat (supports AbortController cancel)."""

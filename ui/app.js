@@ -2795,26 +2795,58 @@
     });
   }
 
-  async function loadTraining() {
+  let trainingPollTimer = null;
+
+  function scheduleTrainingPoll(running) {
+    if (trainingPollTimer) {
+      clearTimeout(trainingPollTimer);
+      trainingPollTimer = null;
+    }
+    if (trainingRunBtn) {
+      trainingRunBtn.disabled = Boolean(running);
+      trainingRunBtn.textContent = running ? "Training…" : "Run training cycle";
+    }
+    if (running) {
+      trainingPollTimer = setTimeout(() => loadTraining(true), 3000);
+    }
+  }
+
+  async function loadTraining(fromPoll) {
     if (!trainingWeaknesses || !trainingHistory) return;
     try {
+      const wasRunning = Boolean(trainingPollTimer) || Boolean(fromPoll);
       const res = await apiJson("/api/training", { method: "GET", headers: apiHeaders(false) });
       if (res.authFailed) return;
       if (!res.ok) {
         if (trainingSummary) trainingSummary.textContent = `Could not load training status (${res.data.error_code || res.status}).`;
+        scheduleTrainingPoll(false);
         return;
       }
       const d = res.data;
       const cfg = d.config || {};
+      const isRunning = Boolean(d.running);
       if (trainingAutoToggle) trainingAutoToggle.checked = Boolean(cfg.enabled);
       if (trainingSummary) {
-        trainingSummary.textContent = `${fmtNum.format(d.runs || 0)} training run(s) · ${fmtNum.format(d.promoted_runs || 0)} promoted · auto-train every ${Math.round((cfg.interval_s || 21600) / 3600)}h.`;
+        const errSuffix = !isRunning && d.last_error ? ` · last error: ${d.last_error}` : "";
+        trainingSummary.textContent = isRunning
+          ? "Running live A/B self-training cycle in the background…"
+          : `${fmtNum.format(d.runs || 0)} training run(s) · ${fmtNum.format(d.promoted_runs || 0)} promoted · auto-train every ${Math.round((cfg.interval_s || 21600) / 3600)}h.${errSuffix}`;
       }
+      if (wasRunning && !isRunning) {
+        const latest = d.latest;
+        if (d.last_error) {
+          showBanner(`Training failed: ${d.last_error}`, true);
+        } else if (latest) {
+          showBanner(`Training done: baseline ${Math.round((latest.baseline_rate || 0) * 100)}% → treatment ${Math.round((latest.treatment_rate || 0) * 100)}% (${latest.promoted ? "promoted" : "not promoted"}).`, !latest.promoted);
+        }
+        refreshVitals();
+      }
+      scheduleTrainingPoll(isRunning);
       if (trainingBadges) {
         clearEl(trainingBadges);
         const latest = d.latest;
         const defs = [
-          [cfg.enabled ? "Auto-train: ON" : "Auto-train: OFF", cfg.enabled ? "state-live" : "state-off"],
+          [isRunning ? "Cycle: RUNNING" : (cfg.enabled ? "Auto-train: ON" : "Auto-train: OFF"), isRunning ? "state-cool" : (cfg.enabled ? "state-live" : "state-off")],
           [latest ? `Latest delta: ${latest.delta >= 0 ? "+" : ""}${Math.round(latest.delta * 100)}%` : "Latest delta: none", latest && latest.delta > 0 ? "state-live" : "state-cool"],
         ];
         for (const [label, cls] of defs) {
@@ -2903,27 +2935,30 @@
     trainingRunBtn.addEventListener("click", async () => {
       trainingRunBtn.disabled = true;
       trainingRunBtn.textContent = "Training…";
-      showBanner("Running live A/B self-training cycle (this calls your free lanes)…", false);
+      showBanner("Started live A/B self-training cycle in the background…", false);
       try {
         const res = await apiJson("/api/training/run", {
           method: "POST",
           headers: apiHeaders(true),
           body: "{}",
         });
-        if (res.authFailed) return;
-        if (res.ok) {
-          const d = res.data;
-          showBanner(`Training done: baseline ${Math.round((d.baseline_rate || 0) * 100)}% → treatment ${Math.round((d.treatment_rate || 0) * 100)}% (${d.promoted ? "promoted" : "not promoted"}).`, !d.promoted);
-          loadTraining();
-          refreshVitals();
+        if (res.authFailed) {
+          scheduleTrainingPoll(false);
+          return;
+        }
+        if (res.ok || res.status === 409) {
+          if (res.status === 409) {
+            showBanner("A self-training cycle is already running — polling for completion.", false);
+          }
+          scheduleTrainingPoll(true);
+          loadTraining(true);
         } else {
-          showBanner(`Training failed: ${res.data.error_code || res.status}`, true);
+          showBanner(`Training failed to start: ${res.data.error_code || res.status}`, true);
+          scheduleTrainingPoll(false);
         }
       } catch (_e) {
         showBanner("Training request failed. Check server connection.", true);
-      } finally {
-        trainingRunBtn.disabled = false;
-        trainingRunBtn.textContent = "Run training cycle";
+        scheduleTrainingPoll(false);
       }
     });
   }

@@ -503,6 +503,21 @@ def _run_ps(script: str, timeout_s: float = 8.0) -> tuple[int, str, str]:
         return 1, "", type(exc).__name__
 
 
+_NOISE_WINDOW_TITLES = frozenset({
+    "cua.agentcursoroverlay.default",
+    "microsoft text input application",
+    "windows input experience",
+    "nvidia geforce overlay",
+    "program manager",
+})
+_NOISE_WINDOW_PROCESSES = frozenset({
+    "cua-driver",
+    "textinputhost",
+    "searchhost",
+    "shellexperiencehost",
+})
+
+
 def list_windows() -> list[dict[str, Any]]:
     """List visible top-level desktop windows with title, PID, and process name."""
     script = r"""
@@ -524,9 +539,14 @@ $items = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWind
         data = json.loads(out)
     except json.JSONDecodeError:
         return []
-    if isinstance(data, dict):
-        return [data]
-    return data if isinstance(data, list) else []
+    raw = [data] if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    return [
+        w
+        for w in raw
+        if isinstance(w, dict)
+        and str(w.get("title") or "").strip().lower() not in _NOISE_WINDOW_TITLES
+        and str(w.get("process") or "").strip().lower() not in _NOISE_WINDOW_PROCESSES
+    ]
 
 
 def capture_screen(out_path: Path) -> dict[str, Any]:

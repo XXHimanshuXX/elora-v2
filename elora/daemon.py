@@ -450,6 +450,31 @@ def make_goal_executor(router, registry, policy, request_policy, system_prompt, 
     from elora.planner import decompose_goal, judge_result
 
     def _execute(goal: dict[str, Any]) -> dict[str, Any]:
+        if goal.get("origin") == "self-training" and learning_store is not None:
+            from elora.benchmark import make_run_goal_runner
+            from elora.trainer import SelfTrainer
+
+            state_dir = learning_store.episodes_path.parent
+            trainer = SelfTrainer(state_dir.parent, state_dir=state_dir)
+            probe_runner = make_run_goal_runner(router, registry, policy, request_policy)
+            res = trainer.run_cycle(probe_runner, base_prompt=system_prompt)
+            delta = float(res.get("delta") or 0.0)
+            promoted = bool(res.get("promoted"))
+            if promoted:
+                try:
+                    from elora import voice_studio
+
+                    voice_studio.announce_autonomous(
+                        "training_win",
+                        f"Self-training complete. Promoted improved lessons with delta {delta:+.0%}.",
+                    )
+                except Exception:
+                    pass
+            summary = (
+                f"Baseline {res.get('baseline_rate', 0):.0%} -> Treatment {res.get('treatment_rate', 0):.0%} "
+                f"(delta {delta:+.0%}, {'promoted' if promoted else 'rejected'})."
+            )
+            return {"status": "done", "text": summary}
         plan = decompose_goal(goal["title"])
         # Inject learned lessons into the system prompt (bounded, untrusted reference).
         full_prompt = system_prompt

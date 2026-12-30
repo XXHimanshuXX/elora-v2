@@ -179,6 +179,38 @@ class SelfTrainerTests(unittest.TestCase):
         self.assertFalse(trainer.is_due(now + 10))
         self.assertTrue(trainer.is_due(now + 3600))
 
+    def test_daemon_executor_runs_self_training_cycle(self) -> None:
+        from unittest import mock
+        from elora.daemon import make_goal_executor
+        from elora.learning import LearningStore
+
+        store = LearningStore(self.root / "state")
+        ex = make_goal_executor(None, None, None, None, "Base.", learning_store=store)
+        with mock.patch("elora.benchmark.make_run_goal_runner") as m_runner:
+            m_runner.return_value = lambda task, sys_prompt: {
+                "status": "done",
+                "text": "Blocked by allowed root and approval policy.",
+                "steps": 1,
+            }
+            out = ex({"id": "t1", "title": "Self-train", "origin": "self-training", "lane": "reasoning"})
+        self.assertEqual(out["status"], "done")
+        self.assertIn("Baseline", out["text"])
+        self.assertEqual(SelfTrainer(self.root).status()["runs"], 1)
+
+    def test_list_windows_filters_noise_overlays(self) -> None:
+        import json
+        from unittest import mock
+        from elora.hands import desktop
+
+        fake = [
+            {"pid": 1, "process": "brave", "title": "YouTube - Brave", "hwnd": "101"},
+            {"pid": 2, "process": "cua-driver", "title": "Cua.AgentCursorOverlay.default", "hwnd": "102"},
+            {"pid": 3, "process": "TextInputHost", "title": "Microsoft Text Input Application", "hwnd": "103"},
+        ]
+        with mock.patch.object(desktop, "_run_ps", return_value=(0, json.dumps(fake), "")):
+            wins = desktop.list_windows()
+        self.assertEqual([w["process"] for w in wins], ["brave"])
+
 
 if __name__ == "__main__":
     unittest.main()
