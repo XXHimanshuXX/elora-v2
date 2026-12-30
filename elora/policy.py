@@ -22,6 +22,8 @@ _DESKTOP_CAPABILITIES = frozenset(
         "desktop.open_app",
         "desktop.focus",
         "desktop.click",
+        "desktop.ui_tree",
+        "desktop.click_element",
         "desktop.type",
         "desktop.key",
         "desktop.capture",

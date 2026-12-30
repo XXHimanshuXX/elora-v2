@@ -89,12 +89,12 @@ elora/
   defense.py             Read-only self & host security audit (6 checks; appends state/defense.jsonl)
   server.py              Hardened loopback HTTP server (token + Host + Origin checks, strict CSP)
   chats.py               Persistent saved chat history under memory/chats/
-  hands/                 20 lazy-loaded tools in 7 groups
+  hands/                 22 lazy-loaded tools in 7 groups
 ui/                      Static HTML/CSS/JS frontend + self-hosted fonts (no build step)
-tests/                   287 unittest cases (2 skipped)
+tests/                   300 unittest cases (2 skipped)
 ```
 
-### Registered Hands (20 tools / 7 groups)
+### Registered Hands (22 tools / 7 groups)
 
 | Group | Tools & Risk Tier |
 |---|---|
@@ -103,7 +103,7 @@ tests/                   287 unittest cases (2 skipped)
 | `tests` | `tests.run` (approval_required) |
 | `shell` | `shell.run` (high, audited), `python.exec` (high, audited) |
 | `web` | `web.fetch` (medium), `web.request` (medium) |
-| `desktop` | `desktop.windows`, `desktop.open_app`, `desktop.open_url`, `desktop.focus`, `desktop.click`, `desktop.type`, `desktop.key`, `desktop.capture` (all medium) |
+| `desktop` | `desktop.windows`, `desktop.open_app`, `desktop.open_url`, `desktop.focus`, `desktop.click`, `desktop.ui_tree`, `desktop.click_element`, `desktop.type`, `desktop.key`, `desktop.capture` (all medium; physical mouse-move override guard) |
 | `voice` | `voice.speak` (low) |
 
 Integrated self-extension modules under `tmp/candidates/*.state.json` (status `integrated`) are auto-registered by `HandRegistry.load_integrated()`.
@@ -217,4 +217,4 @@ All `/api/*` endpoints require `X-Elora-Client: ui` and the per-launch `X-Elora-
 python -B -m unittest discover -s tests -v
 ```
 
-Latest verified run: **`287` tests OK (`2` skipped)** on Python 3.14 (Windows). See [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md) for the slice-by-slice progress log and completion gate.
+Latest verified run: **`300` tests OK (`2` skipped)** on Python 3.14 (Windows). See [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md) for the slice-by-slice progress log and completion gate.

@@ -59,3 +59,37 @@ def press_key(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
 def capture(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
     out = Path(policy.temp_dir) / "agent-capture.png"
     return desktop.capture_screen(out)
+
+
+def ui_tree(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
+    pid = args.get("pid")
+    title = args.get("title")
+    ctype = args.get("control_type")
+    max_el = args.get("max_elements", 60)
+    if isinstance(max_el, bool) or not isinstance(max_el, int):
+        max_el = 60
+    return desktop.ui_tree(
+        pid=int(pid) if isinstance(pid, int) and not isinstance(pid, bool) else None,
+        title_contains=str(title) if isinstance(title, str) else None,
+        control_type=str(ctype) if isinstance(ctype, str) else None,
+        max_elements=max(1, min(200, max_el)),
+    )
+
+
+def click_element(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
+    name = str(args.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "error": "missing_name"}
+    pid = args.get("pid")
+    title = args.get("title")
+    ctype = args.get("control_type")
+    return desktop.click_element(
+        name,
+        control_type=str(ctype) if isinstance(ctype, str) else None,
+        pid=int(pid) if isinstance(pid, int) and not isinstance(pid, bool) else None,
+        title_contains=str(title) if isinstance(title, str) else None,
+        exact=bool(args.get("exact", False)),
+        button=str(args.get("button") or "left"),
+        double=bool(args.get("double", False)),
+        abort_on_user_move=bool(args.get("abort_on_user_move", True)),
+    )

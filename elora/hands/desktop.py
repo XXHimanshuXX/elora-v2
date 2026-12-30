@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import json
+import math
 import subprocess
 import sys
 import time
@@ -12,6 +13,107 @@ from pathlib import Path
 from typing import Any
 
 _CREATE_NO_WINDOW = 0x08000000
+_DEFAULT_OVERRIDE_THRESHOLD_PX = 25
+_INTERACTIVE_CONTROL_TYPES = frozenset(
+    {
+        "button",
+        "edit",
+        "combobox",
+        "checkbox",
+        "radiobutton",
+        "menuitem",
+        "tabitem",
+        "hyperlink",
+        "listitem",
+        "treeitem",
+        "document",
+        "splitbutton",
+        "slider",
+        "spinner",
+    }
+)
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+
+
+def get_cursor_pos() -> dict[str, Any]:
+    """Return current screen cursor position (Win32 GetCursorPos)."""
+    if sys.platform != "win32":
+        return {"ok": False, "error_code": "windows_only"}
+    try:
+        pt = _POINT()
+        if not ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+            return {"ok": False, "error_code": "cursor_query_failed"}
+        return {"ok": True, "x": int(pt.x), "y": int(pt.y)}
+    except Exception as exc:
+        return {"ok": False, "error_code": type(exc).__name__}
+
+
+def get_last_input_age_ms() -> dict[str, Any]:
+    """Return milliseconds elapsed since the last physical keyboard/mouse input."""
+    if sys.platform != "win32":
+        return {"ok": False, "error_code": "windows_only"}
+    try:
+        lii = _LASTINPUTINFO()
+        lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
+            return {"ok": False, "error_code": "last_input_failed"}
+        tick = int(ctypes.windll.kernel32.GetTickCount64()) & 0xFFFFFFFF
+        last = int(lii.dwTime) & 0xFFFFFFFF
+        age_ms = (tick - last) & 0xFFFFFFFF
+        return {"ok": True, "age_ms": int(age_ms), "last_tick": last}
+    except Exception as exc:
+        return {"ok": False, "error_code": type(exc).__name__}
+
+
+def check_user_override(
+    start_pos: tuple[int, int] | None = None,
+    *,
+    threshold_px: int = _DEFAULT_OVERRIDE_THRESHOLD_PX,
+    min_idle_ms: int | None = None,
+    cursor_fn=None,
+    last_input_fn=None,
+) -> dict[str, Any]:
+    """Detect whether the user physically moved the mouse or just interacted.
+
+    Injectable ``cursor_fn`` and ``last_input_fn`` keep override detection
+    unit-testable without moving the real cursor.
+    """
+    cur = (cursor_fn or get_cursor_pos)()
+    age = (last_input_fn or get_last_input_age_ms)()
+    if start_pos is not None and cur.get("ok"):
+        dx = int(cur["x"]) - int(start_pos[0])
+        dy = int(cur["y"]) - int(start_pos[1])
+        dist = math.hypot(dx, dy)
+        if dist > max(1, int(threshold_px)):
+            return {
+                "override": True,
+                "reason": "cursor_moved",
+                "distance_px": round(dist, 1),
+                "dx": dx,
+                "dy": dy,
+                "cursor": {"x": int(cur["x"]), "y": int(cur["y"])},
+                "age_ms": age.get("age_ms") if age.get("ok") else None,
+            }
+    if min_idle_ms is not None and age.get("ok"):
+        if int(age["age_ms"]) < max(0, int(min_idle_ms)):
+            return {
+                "override": True,
+                "reason": "recent_input",
+                "age_ms": int(age["age_ms"]),
+                "cursor": {"x": int(cur["x"]), "y": int(cur["y"])} if cur.get("ok") else None,
+            }
+    return {
+        "override": False,
+        "cursor": {"x": int(cur["x"]), "y": int(cur["y"])} if cur.get("ok") else None,
+        "age_ms": age.get("age_ms") if age.get("ok") else None,
+    }
 _ALLOWED_SHORTCUT_APPS: dict[str, str] = {
     "notepad": "notepad.exe",
     "calc": "calc.exe",
@@ -199,8 +301,23 @@ Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool 
     return {"ok": True, "window": info}
 
 
-def click_screen(x: int, y: int, *, button: str = "left", double: bool = False) -> dict[str, Any]:
-    """Move cursor to exact screen coordinates and perform a mouse click."""
+def click_screen(
+    x: int,
+    y: int,
+    *,
+    button: str = "left",
+    double: bool = False,
+    abort_on_user_move: bool = True,
+    expected_cursor: tuple[int, int] | None = None,
+    threshold_px: int = _DEFAULT_OVERRIDE_THRESHOLD_PX,
+    cursor_fn=None,
+) -> dict[str, Any]:
+    """Move cursor to exact screen coordinates and perform a mouse click.
+
+    Yields immediately with ``error_code: "user_override"`` if the user moves
+    the physical mouse away from ``expected_cursor`` (before moving) or away
+    from the target ``(x, y)`` (just before clicking or between double-clicks).
+    """
     if sys.platform != "win32":
         return {"ok": False, "error_code": "windows_only"}
     xi, yi = int(x), int(y)
@@ -208,20 +325,291 @@ def click_screen(x: int, y: int, *, button: str = "left", double: bool = False) 
         return {"ok": False, "error_code": "invalid_coordinates"}
     if button not in ("left", "right"):
         return {"ok": False, "error_code": "invalid_button"}
+    if abort_on_user_move and expected_cursor is not None:
+        ovr = check_user_override(expected_cursor, threshold_px=threshold_px, cursor_fn=cursor_fn)
+        if ovr.get("override"):
+            return {"ok": False, "error_code": "user_override", **ovr}
     try:
         user32 = ctypes.windll.user32
         user32.SetCursorPos(xi, yi)
         down_flag, up_flag = (0x0002, 0x0004) if button == "left" else (0x0008, 0x0010)
         clicks = 2 if double else 1
-        for _ in range(clicks):
+        for i in range(clicks):
+            if abort_on_user_move:
+                ovr = check_user_override((xi, yi), threshold_px=threshold_px, cursor_fn=cursor_fn)
+                if ovr.get("override"):
+                    return {"ok": False, "error_code": "user_override", "clicks_completed": i, **ovr}
             user32.mouse_event(down_flag, xi, yi, 0, 0)
             time.sleep(0.03)
             user32.mouse_event(up_flag, xi, yi, 0, 0)
-            if double:
+            if double and i == 0:
                 time.sleep(0.06)
         return {"ok": True, "x": xi, "y": yi, "button": button, "double": bool(double)}
     except Exception as exc:
         return {"ok": False, "error_code": type(exc).__name__}
+
+
+def _normalize_control_type(raw: str) -> str:
+    val = str(raw or "").strip()
+    if val.startswith("ControlType."):
+        val = val.split(".", 1)[1]
+    return val
+
+
+def parse_ui_tree_json(raw: str) -> dict[str, Any]:
+    """Parse UI Automation PowerShell JSON output into a normalized structure."""
+    text = str(raw or "").strip()
+    if not text:
+        return {"ok": False, "error_code": "empty_uia_output", "elements": []}
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return {"ok": False, "error_code": "invalid_uia_json", "elements": []}
+    if not isinstance(data, dict):
+        return {"ok": False, "error_code": "invalid_uia_payload", "elements": []}
+    if data.get("error"):
+        return {"ok": False, "error_code": str(data["error"]), "elements": []}
+    raw_items = data.get("elements") or []
+    if isinstance(raw_items, dict):
+        raw_items = [raw_items]
+    elements: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        rect = item.get("rect") if isinstance(item.get("rect"), dict) else {}
+        try:
+            left = int(round(float(rect.get("left", 0))))
+            top = int(round(float(rect.get("top", 0))))
+            right = int(round(float(rect.get("right", 0))))
+            bottom = int(round(float(rect.get("bottom", 0))))
+        except (TypeError, ValueError):
+            continue
+        if right <= left or bottom <= top:
+            continue
+        elements.append(
+            {
+                "name": str(item.get("name") or "").strip(),
+                "control_type": _normalize_control_type(str(item.get("control_type") or "")),
+                "automation_id": str(item.get("automation_id") or "").strip(),
+                "enabled": bool(item.get("enabled", True)),
+                "rect": {
+                    "left": left,
+                    "top": top,
+                    "right": right,
+                    "bottom": bottom,
+                    "cx": (left + right) // 2,
+                    "cy": (top + bottom) // 2,
+                },
+            }
+        )
+    window = data.get("window") if isinstance(data.get("window"), dict) else {}
+    return {
+        "ok": True,
+        "window": {
+            "pid": window.get("pid"),
+            "process": str(window.get("process") or ""),
+            "title": str(window.get("title") or ""),
+            "hwnd": str(window.get("hwnd") or ""),
+        },
+        "count": len(elements),
+        "truncated": bool(data.get("truncated", False)),
+        "elements": elements,
+    }
+
+
+def match_ui_element(
+    elements: list[dict[str, Any]],
+    name: str,
+    *,
+    control_type: str | None = None,
+    exact: bool = False,
+) -> dict[str, Any] | None:
+    """Find the best matching UI element by name or automation_id."""
+    needle = str(name or "").strip().lower()
+    if not needle:
+        return None
+    want_type = _normalize_control_type(control_type).lower() if control_type else ""
+    candidates = [
+        el
+        for el in elements
+        if el.get("enabled", True)
+        and (not want_type or str(el.get("control_type") or "").lower() == want_type)
+    ]
+    # 1. Exact name match
+    for el in candidates:
+        if str(el.get("name") or "").strip().lower() == needle:
+            return el
+    # 2. Exact automation_id match
+    for el in candidates:
+        if str(el.get("automation_id") or "").strip().lower() == needle:
+            return el
+    if exact:
+        return None
+    # 3. Substring name match, preferring interactive control types and smaller boxes
+    partial = [el for el in candidates if needle in str(el.get("name") or "").lower()]
+    if not partial:
+        return None
+    partial.sort(
+        key=lambda el: (
+            0 if str(el.get("control_type") or "").lower() in _INTERACTIVE_CONTROL_TYPES else 1,
+            (el["rect"]["right"] - el["rect"]["left"]) * (el["rect"]["bottom"] - el["rect"]["top"]),
+        )
+    )
+    return partial[0]
+
+
+def ui_tree(
+    pid: int | None = None,
+    title_contains: str | None = None,
+    *,
+    control_type: str | None = None,
+    max_elements: int = 60,
+) -> dict[str, Any]:
+    """Read visible enabled Windows UI Automation elements for a window.
+
+    When both ``pid`` and ``title_contains`` are omitted, inspects the current
+    foreground window.
+    """
+    if sys.platform != "win32":
+        return {"ok": False, "error_code": "windows_only", "elements": []}
+    cap = max(1, min(200, int(max_elements)))
+    want_type = _normalize_control_type(control_type).replace("'", "''") if control_type else ""
+    if pid is not None:
+        target_block = f"$proc = Get-Process -Id {int(pid)} -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1"
+    elif title_contains and title_contains.strip():
+        pat = title_contains.strip().replace("'", "''")
+        target_block = f"$proc = Get-Process | Where-Object {{ $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like '*{pat}*' }} | Select-Object -First 1"
+    else:
+        target_block = r"""
+Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);' -Name Win32UiaFg -Namespace Elora -ErrorAction SilentlyContinue
+$fg = [Elora.Win32UiaFg]::GetForegroundWindow()
+if ($fg -eq [IntPtr]::Zero) { (@{ error = 'no_foreground_window' } | ConvertTo-Json -Compress); exit 0 }
+[uint32]$fgPid = 0
+[void][Elora.Win32UiaFg]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+$proc = Get-Process -Id $fgPid -ErrorAction SilentlyContinue
+"""
+    script = rf"""
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+{target_block}
+if (-not $proc -or $proc.MainWindowHandle -eq 0) {{
+  (@{{ error = 'window_not_found' }} | ConvertTo-Json -Compress); exit 0
+}}
+$hwnd = $proc.MainWindowHandle
+if ($fg -and $fg -ne [IntPtr]::Zero) {{ $hwnd = $fg }}
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+$condEnabled = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsEnabledProperty, $true)
+$condOnscreen = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+$cond = New-Object System.Windows.Automation.AndCondition($condEnabled, $condOnscreen)
+$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+$wantType = '{want_type}'.ToLowerInvariant()
+$maxOut = {cap}
+$maxScan = 800
+$items = New-Object System.Collections.ArrayList
+$truncated = $false
+$i = 0
+foreach ($el in $all) {{
+  $i++
+  if ($i -gt $maxScan -or $items.Count -ge $maxOut) {{ $truncated = $true; break }}
+  try {{
+    $c = $el.Current
+    $ct = [string]$c.ControlType.ProgrammaticName
+    if ($ct.StartsWith('ControlType.')) {{ $ct = $ct.Substring(12) }}
+    if ($wantType -and $ct.ToLowerInvariant() -ne $wantType) {{ continue }}
+    $nm = [string]$c.Name
+    $aid = [string]$c.AutomationId
+    if (-not $nm.Trim() -and -not $aid.Trim()) {{ continue }}
+    $r = $c.BoundingRectangle
+    if ([double]::IsInfinity($r.Left) -or [double]::IsNaN($r.Left) -or $r.Width -le 0 -or $r.Height -le 0) {{ continue }}
+    [void]$items.Add(@{{
+      name = $nm
+      control_type = $ct
+      automation_id = $aid
+      enabled = [bool]$c.IsEnabled
+      rect = @{{
+        left = [int][math]::Round($r.Left)
+        top = [int][math]::Round($r.Top)
+        right = [int][math]::Round($r.Right)
+        bottom = [int][math]::Round($r.Bottom)
+      }}
+    }})
+  }} catch {{ continue }}
+}}
+$outObj = @{{
+  window = @{{
+    pid = [int]$proc.Id
+    process = [string]$proc.ProcessName
+    title = [string]$root.Current.Name
+    hwnd = [string]$hwnd
+  }}
+  truncated = $truncated
+  elements = @($items.ToArray())
+}}
+$outObj | ConvertTo-Json -Depth 4 -Compress
+"""
+    rc, out, err = _run_ps(script, timeout_s=12.0)
+    if rc != 0 or not out:
+        return {"ok": False, "error_code": err or "uia_failed", "elements": []}
+    return parse_ui_tree_json(out)
+
+
+def click_element(
+    name: str,
+    *,
+    control_type: str | None = None,
+    pid: int | None = None,
+    title_contains: str | None = None,
+    exact: bool = False,
+    button: str = "left",
+    double: bool = False,
+    abort_on_user_move: bool = True,
+    tree_fn=None,
+    click_fn=None,
+    cursor_fn=None,
+) -> dict[str, Any]:
+    """Find a named UI Automation element and click its bounding-box center."""
+    needle = str(name or "").strip()
+    if not needle:
+        return {"ok": False, "error_code": "missing_name"}
+    cur_start = (cursor_fn or get_cursor_pos)()
+    start_pos = (int(cur_start["x"]), int(cur_start["y"])) if cur_start.get("ok") else None
+    tree = (tree_fn or ui_tree)(
+        pid=pid,
+        title_contains=title_contains,
+        control_type=control_type,
+        max_elements=120,
+    )
+    if not tree.get("ok"):
+        return {"ok": False, "error_code": tree.get("error_code", "uia_failed"), "window": tree.get("window")}
+    el = match_ui_element(tree.get("elements") or [], needle, control_type=control_type, exact=exact)
+    if not el:
+        return {
+            "ok": False,
+            "error_code": "element_not_found",
+            "query": needle,
+            "window": tree.get("window"),
+            "scanned": tree.get("count", 0),
+        }
+    cx = int(el["rect"]["cx"])
+    cy = int(el["rect"]["cy"])
+    click_res = (click_fn or click_screen)(
+        cx,
+        cy,
+        button=button,
+        double=double,
+        abort_on_user_move=abort_on_user_move,
+        expected_cursor=start_pos,
+    )
+    if not click_res.get("ok"):
+        return {
+            "ok": False,
+            "error_code": click_res.get("error_code", "click_failed"),
+            "element": el,
+            "click": click_res,
+        }
+    return {"ok": True, "window": tree.get("window"), "element": el, "click": click_res}
 
 
 def type_text(text: str, *, press_enter: bool = False) -> dict[str, Any]:

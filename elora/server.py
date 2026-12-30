@@ -1085,7 +1085,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
                 runtime_ctx = (
                     f"Runtime context: ELORA runs at {self.server.expected_origin} from repo {self._repo_root()}. "
                     "You have real tools bound in this session (files.read/list/search/write, shell.run, python.exec, "
-                    "system.observe, desktop.capture/windows/click/type/key/open_app/open_url, web.fetch/request, tests.run, voice.speak). "
+                    "system.observe, desktop.capture/windows/ui_tree/click/click_element/type/key/open_app/open_url, web.fetch/request, tests.run, voice.speak). "
                     "When asked about your own UI or frontend, inspect ui/index.html, ui/style.css, ui/app.js or call desktop.capture instead of claiming you are text-only."
                 )
                 agent_sys = "\n\n".join(p for p in (system_prompt, runtime_ctx, lessons_text) if p).strip()
@@ -1519,6 +1519,33 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             res = desktop_hands.type_text(str(args.get("text") or ""), press_enter=bool(args.get("enter", False)))
         elif kind == "desktop.key":
             res = desktop_hands.send_key(str(args.get("key") or ""))
+        elif kind == "desktop.ui_tree":
+            pid_val = args.get("pid")
+            title_val = args.get("title")
+            ctype_val = args.get("control_type")
+            max_el = args.get("max_elements", 60)
+            if isinstance(max_el, bool) or not isinstance(max_el, int):
+                max_el = 60
+            res = desktop_hands.ui_tree(
+                pid=int(pid_val) if isinstance(pid_val, int) and not isinstance(pid_val, bool) else None,
+                title_contains=str(title_val) if isinstance(title_val, str) else None,
+                control_type=str(ctype_val) if isinstance(ctype_val, str) else None,
+                max_elements=max(1, min(200, max_el)),
+            )
+        elif kind == "desktop.click_element":
+            pid_val = args.get("pid")
+            title_val = args.get("title")
+            ctype_val = args.get("control_type")
+            res = desktop_hands.click_element(
+                str(args.get("name") or ""),
+                control_type=str(ctype_val) if isinstance(ctype_val, str) else None,
+                pid=int(pid_val) if isinstance(pid_val, int) and not isinstance(pid_val, bool) else None,
+                title_contains=str(title_val) if isinstance(title_val, str) else None,
+                exact=bool(args.get("exact", False)),
+                button=str(args.get("button") or "left"),
+                double=bool(args.get("double", False)),
+                abort_on_user_move=bool(args.get("abort_on_user_move", True)),
+            )
         else:
             self._send_json(400, {"ok": False, "error_code": "unknown_action"})
             return

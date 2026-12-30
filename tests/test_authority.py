@@ -166,7 +166,15 @@ class FullAuthorityPolicyTests(unittest.TestCase):
         self.assertEqual(authorize_capability("web.fetch", {"url": "https://example.com"}, self.full).status, "allow")
         self.assertEqual(authorize_capability("web.fetch", {"url": "http://example.com"}, self.full).status, "deny")
         self.assertEqual(authorize_capability("web.fetch", {"url": "file:///C:/x"}, self.full).status, "deny")
-        for cap in ("desktop.windows", "desktop.click", "desktop.type", "desktop.open_app", "desktop.capture"):
+        for cap in (
+            "desktop.windows",
+            "desktop.click",
+            "desktop.ui_tree",
+            "desktop.click_element",
+            "desktop.type",
+            "desktop.open_app",
+            "desktop.capture",
+        ):
             with self.subTest(capability=cap):
                 self.assertEqual(authorize_capability(cap, {}, self.full).status, "allow")
 

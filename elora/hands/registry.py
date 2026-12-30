@@ -554,5 +554,53 @@ def build_default_registry() -> HandRegistry:
                     "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
                 },
             ),
+            ToolSpec(
+                capability="desktop.ui_tree",
+                group="desktop",
+                risk="medium",
+                module_path="elora.hands.desktop_hands",
+                func_name="ui_tree",
+                schema={
+                    "name": "desktop.ui_tree",
+                    "description": "Read the Windows UI Automation accessibility tree for the foreground or target window (named buttons, inputs, tabs, menus, bounding boxes).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "pid": {"type": "integer"},
+                            "title": {"type": "string"},
+                            "control_type": {"type": "string"},
+                            "max_elements": {"type": "integer"},
+                        },
+                        "additionalProperties": False,
+                    },
+                },
+            ),
+            ToolSpec(
+                capability="desktop.click_element",
+                group="desktop",
+                risk="medium",
+                module_path="elora.hands.desktop_hands",
+                func_name="click_element",
+                required_args=("name",),
+                schema={
+                    "name": "desktop.click_element",
+                    "description": "Find a named UI Automation element in the foreground or target window and click its center (yields on physical mouse move).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "control_type": {"type": "string"},
+                            "pid": {"type": "integer"},
+                            "title": {"type": "string"},
+                            "exact": {"type": "boolean"},
+                            "button": {"type": "string", "enum": ["left", "right"]},
+                            "double": {"type": "boolean"},
+                            "abort_on_user_move": {"type": "boolean"},
+                        },
+                        "required": ["name"],
+                        "additionalProperties": False,
+                    },
+                },
+            ),
         ]
     )
