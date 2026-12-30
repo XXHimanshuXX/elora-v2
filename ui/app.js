@@ -1272,10 +1272,29 @@
           row.className = "ops-row";
           const top = document.createElement("div");
           top.className = "ops-row-top";
-          top.textContent = `${a.capability || "action"} · rc=${a.returncode ?? "-"} · ${a.elapsed_ms ?? 0}ms`;
+          const statusParts = [a.capability || "action"];
+          if (typeof a.returncode === "number") statusParts.push(`rc=${a.returncode}`);
+          else if (typeof a.ok === "boolean") statusParts.push(a.ok ? "ok" : (a.error_code || "err"));
+          if (typeof a.elapsed_ms === "number") statusParts.push(`${fmtNum.format(a.elapsed_ms)}ms`);
+          if (typeof a.ts === "number") statusParts.push(timeFmt.format(new Date(a.ts * 1000)));
+          top.textContent = statusParts.join(" · ");
           const title = document.createElement("div");
           title.className = "ops-row-title";
-          title.textContent = a.command || a.code || a.url || JSON.stringify(a).slice(0, 120);
+          if (a.command || a.code || a.url) {
+            title.textContent = a.command || a.code || a.url;
+          } else if (a.capability === "desktop.ui_tree") {
+            const countPart = typeof a.count === "number" ? ` · ${fmtNum.format(a.count)} controls` : "";
+            title.textContent = `${a.title || (a.pid ? `PID ${a.pid}` : "Foreground window")}${countPart}`;
+          } else if (a.name || a.target || a.key) {
+            const bits = [a.name || a.target || a.key];
+            if (a.method) bits.push(a.method);
+            if (typeof a.x === "number" && typeof a.y === "number") bits.push(`(${a.x}, ${a.y})`);
+            title.textContent = bits.join(" · ");
+          } else if (typeof a.chars === "number") {
+            title.textContent = `Typed ${fmtNum.format(a.chars)} chars${a.enter ? " + Enter" : ""}`;
+          } else {
+            title.textContent = a.error_code || (a.ok ? "Completed" : "Failed");
+          }
           row.appendChild(top);
           row.appendChild(title);
           opsActions.appendChild(row);

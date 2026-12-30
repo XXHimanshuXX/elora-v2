@@ -863,6 +863,14 @@ select option {
   border-color: var(--accent-line);
 }
 
+.deck-toolbar #new-chat-btn {
+  margin-left: auto;
+}
+
+.deck-toolbar .select-input {
+  max-width: 220px;
+}
+
 .deck-toolbar .switch-chip {
   padding: 5px 11px 5px 9px;
   margin-bottom: 1px;
@@ -1782,8 +1790,8 @@ select option {
   padding: 16px 18px 18px;
 }
 
-.anatomy-panel { grid-column: span 7; }
-.vitals-panel { grid-column: span 5; }
+.anatomy-panel { grid-column: span 7; align-self: stretch; }
+.vitals-panel { grid-column: span 5; align-self: stretch; }
 .procs-panel { grid-column: span 6; }
 .ports-panel { grid-column: span 6; }
 
@@ -2675,6 +2683,15 @@ select option {
 
 .uia-filter-row {
   margin-top: 6px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.uia-filter-row .text-input,
+.uia-filter-row .select-input {
+  width: 100%;
+  min-width: 0;
 }
 
 .uia-list {
