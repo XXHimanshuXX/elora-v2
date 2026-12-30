@@ -66,6 +66,32 @@ def get_preferred_input_device(settings_path: Path | None = None) -> str:
     return str(_read_settings(settings_path).get("input_device") or "").strip()
 
 
+def get_tts_settings(settings_path: Path | None = None) -> dict[str, Any]:
+    """Saved TTS voice name and rate (-10..10)."""
+    data = _read_settings(settings_path)
+    try:
+        rate = max(-10, min(10, int(data.get("tts_rate", 0))))
+    except (TypeError, ValueError):
+        rate = 0
+    return {"voice": str(data.get("tts_voice") or "").strip(), "rate": rate}
+
+
+def set_tts_settings(
+    *,
+    voice_name: str | None = None,
+    rate: int | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """Persist preferred TTS voice name and speaking rate."""
+    data = _read_settings(settings_path)
+    if voice_name is not None:
+        data["tts_voice"] = str(voice_name).strip()[:200]
+    if rate is not None:
+        data["tts_rate"] = max(-10, min(10, int(rate)))
+    _write_settings(data, settings_path)
+    return {"ok": True, **get_tts_settings(settings_path)}
+
+
 def match_input_device(device: str, devices: list[str]) -> str:
     """Resolve a device name, substring or 1-based index to an installed device name."""
     want = str(device or "").strip()
@@ -320,11 +346,116 @@ def listen(*, timeout_s: float = 6.0, device: str | None = None, settings_path: 
 def status(settings_path: Path | None = None) -> dict[str, Any]:
     voices = list_voices()
     devices = list_input_devices()
+    tts_cfg = get_tts_settings(settings_path)
     return {
         "platform": sys.platform,
         "tts": bool(voices),
         "voices": voices,
+        "tts_voice": tts_cfg["voice"],
+        "tts_rate": tts_cfg["rate"],
         "stt": bool(devices),
         "input_devices": devices,
         "preferred_input_device": get_preferred_input_device(settings_path),
+    }
+
+
+def measure_input_level(*, duration_s: float = 1.0, device: str | None = None, settings_path: Path | None = None) -> dict[str, Any]:
+    """Sample live PCM microphone amplitude (0..1 peak/rms, dBFS) via Windows winmm."""
+    if sys.platform != "win32":
+        return {"ok": False, "error": "mic level meter unavailable on this platform", "peak": 0.0, "rms": 0.0, "db": -96.0}
+    import ctypes
+    import math
+    import struct
+
+    dur = max(0.3, min(3.0, float(duration_s)))
+    requested = str(device or "").strip() or get_preferred_input_device(settings_path)
+    winmm = ctypes.windll.winmm
+    # Locate winmm waveIn device ID matching preferred/requested name (WAVE_MAPPER = -1)
+    dev_id = -1
+    matched_name = "system default"
+
+    class _WAVEINCAPSW(ctypes.Structure):
+        _fields_ = [
+            ("wMid", ctypes.c_ushort),
+            ("wPid", ctypes.c_ushort),
+            ("vDriverVersion", ctypes.c_uint),
+            ("szPname", ctypes.c_wchar * 32),
+            ("dwFormats", ctypes.c_uint),
+            ("wChannels", ctypes.c_ushort),
+            ("wReserved1", ctypes.c_ushort),
+        ]
+
+    if requested:
+        want = requested.lower()
+        n_devs = winmm.waveInGetNumDevs()
+        for idx in range(n_devs):
+            caps = _WAVEINCAPSW()
+            if winmm.waveInGetDevCapsW(idx, ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
+                pname = str(caps.szPname).strip()
+                if pname and (pname.lower() in want or want in pname.lower()):
+                    dev_id = idx
+                    matched_name = pname
+                    break
+
+    class _WAVEFORMATEX(ctypes.Structure):
+        _fields_ = [
+            ("wFormatTag", ctypes.c_ushort),
+            ("nChannels", ctypes.c_ushort),
+            ("nSamplesPerSec", ctypes.c_uint),
+            ("nAvgBytesPerSec", ctypes.c_uint),
+            ("nBlockAlign", ctypes.c_ushort),
+            ("wBitsPerSample", ctypes.c_ushort),
+            ("cbSize", ctypes.c_ushort),
+        ]
+
+    class _WAVEHDR(ctypes.Structure):
+        _fields_ = [
+            ("lpData", ctypes.c_void_p),
+            ("dwBufferLength", ctypes.c_uint),
+            ("dwBytesRecorded", ctypes.c_uint),
+            ("dwUser", ctypes.c_size_t),
+            ("dwFlags", ctypes.c_uint),
+            ("dwLoops", ctypes.c_uint),
+            ("lpNext", ctypes.c_void_p),
+            ("reserved", ctypes.c_size_t),
+        ]
+
+    rate = 16000
+    fmt = _WAVEFORMATEX(1, 1, rate, rate * 2, 2, 16, 0)
+    hwi = ctypes.c_void_p()
+    rc = winmm.waveInOpen(ctypes.byref(hwi), dev_id, ctypes.byref(fmt), 0, 0, 0)
+    if rc != 0:
+        return {"ok": False, "error": f"waveInOpen failed (code {rc})", "device": matched_name, "peak": 0.0, "rms": 0.0, "db": -96.0}
+
+    n_bytes = int(rate * dur) * 2
+    buf = ctypes.create_string_buffer(n_bytes)
+    hdr = _WAVEHDR(ctypes.cast(buf, ctypes.c_void_p), n_bytes, 0, 0, 0, 0, None, 0)
+    try:
+        winmm.waveInPrepareHeader(hwi, ctypes.byref(hdr), ctypes.sizeof(hdr))
+        winmm.waveInAddBuffer(hwi, ctypes.byref(hdr), ctypes.sizeof(hdr))
+        winmm.waveInStart(hwi)
+        time.sleep(dur + 0.08)
+        winmm.waveInStop(hwi)
+        winmm.waveInUnprepareHeader(hwi, ctypes.byref(hdr), ctypes.sizeof(hdr))
+    finally:
+        winmm.waveInClose(hwi)
+
+    recorded = int(hdr.dwBytesRecorded)
+    recorded -= recorded % 2
+    if recorded <= 0:
+        return {"ok": True, "device": matched_name, "peak": 0.0, "rms": 0.0, "db": -96.0, "heard_audio": False, "bytes": 0}
+    samples = struct.unpack(f"<{recorded // 2}h", buf.raw[:recorded])
+    peak_i = max(abs(s) for s in samples)
+    rms_i = math.sqrt(sum(s * s for s in samples) / len(samples))
+    peak = round(peak_i / 32768.0, 4)
+    rms = round(rms_i / 32768.0, 4)
+    db = round(20.0 * math.log10(max(rms, 1e-5)), 1)
+    return {
+        "ok": True,
+        "device": matched_name,
+        "peak": peak,
+        "rms": rms,
+        "db": db,
+        "heard_audio": peak >= 0.015,
+        "bytes": recorded,
     }

@@ -201,6 +201,14 @@ class CircuitBreaker:
         with self._lock:
             return len(self._entries)
 
+    def clear(self) -> int:
+        """Clear all open circuit-breaker cooldowns (returns count cleared)."""
+        with self._lock:
+            n = len(self._entries)
+            self._entries.clear()
+            self._save()
+            return n
+
 
 class MetadataLedger:
     """Thread-safe rotating JSONL ledger storing ONLY allowlisted metadata fields."""

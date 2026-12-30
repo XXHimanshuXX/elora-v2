@@ -371,6 +371,14 @@ faculty never satisfy this goal.
   Verified: **287 tests OK (2 skipped)**; live Memory Vault CRUD + BM25 (`score=1.155`); live scored `agent_mode` `/api/chat` (`apinex:free/deepseek-v4.1-flash-1214`, `2` real `system.observe` calls, `10.0/10`, `passed=True`, `lessons` expanded to `manual, low-ram, chat:coding`); live browser verified 0 console errors & 0 HTTP 4xx/5xx errors.
   **Still open toward the full GOD gate:** live human-spoken wake-word proof (`0` detections so far), real multi-day/reboot unattended run, and deeper multi-step autonomous task compounding beyond monitoring/chat.
 
+- **Wave 3 — Full Command Centre (2026-12-30) — streaming, `Ctrl+K`, Shipyard, Timeline, Approvals, Schedules, Connectors, Backups & Live Mic Meter.**
+  1. `elora/events.py`: unified `collect_events()`, durable `ApprovalQueue`, `ScheduleStore` (polled by `Daemon.run_once()`), and `daemon_pause.flag` pause/resume control.
+  2. `elora/connectors.py`: `key_status_matrix()` (set/missing only, never values), `project_context()` (git branch/dirty count), `connectors_status()`, and `create_backup()`/`list_backups()` (zip + SHA-256).
+  3. `elora/server.py`: added NDJSON `POST /api/chat/stream` (live step/tool events + `AbortController` cancel + text file attach), `/api/events`, `/api/approvals` + `/decide`, `/api/shipyard` + `/action`, `/api/schedules` + `/toggle` + `/delete`, `/api/daemon/pause`, `/api/keys`, `/api/cooldowns/clear`, `/api/connectors`, `/api/project`, `/api/backups` + `/api/backup`, `/api/voice/level` (stdlib Windows `winmm` PCM meter), `/api/voice/tts`.
+  4. `elora/router.py`: added `CircuitBreaker.clear()`. `elora/voice.py`: added `measure_input_level()` and saved TTS voice/rate settings.
+  5. `ui/`: 6-view Command Centre (`Deck`, `Eyes & Hands`, `Brain`, `Shipyard`, `Timeline`, `Machine`), global `Ctrl+K` Command Palette (16 actions), live project context pill, `Pause`/`Resume` daemon button, `Stop` stream cancel button, file attachment bar, `Voice & Audio Diagnostics` live meter + TTS picker. Zero inline scripts/styles, zero `innerHTML`.
+  Verified: **292 tests OK (2 skipped)** (`26.462s`); live NDJSON stream (`stream-ok`, `896ms`); live `winmm` mic probe (`peak 8%, -43.7 dBFS, audio detected`); live backup (`elora-backup-1798627617.zip`, 33 files, 27 KB); all 6 connectors accurate; **0 console errors & 0 HTTP 4xx/5xx errors** post-reload across all 6 views.
+
 ## First slices (in order — small, verifiable, building the spine first)
 
 1. **Persistent agent daemon**: boot-surviving process with a durable goal queue and state;

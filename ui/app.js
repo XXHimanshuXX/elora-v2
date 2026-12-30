@@ -17,14 +17,53 @@
   const armChip = document.querySelector(".arm-chip");
   const topbarView = document.getElementById("topbar-view");
   const screenStage = document.getElementById("screen-stage");
-  const VIEW_LABELS = { deck: "Deck", hands: "Eyes & Hands", brain: "Brain", machine: "Machine" };
+  const VIEW_LABELS = { deck: "Deck", hands: "Eyes & Hands", brain: "Brain", shipyard: "Shipyard", timeline: "Timeline", machine: "Machine" };
   const viewTabs = Array.from(document.querySelectorAll(".view-tab"));
   const views = {
     deck: document.getElementById("view-deck"),
     hands: document.getElementById("view-hands"),
     brain: document.getElementById("view-brain"),
+    shipyard: document.getElementById("view-shipyard"),
+    timeline: document.getElementById("view-timeline"),
     machine: document.getElementById("view-machine"),
   };
+  const projectPill = document.getElementById("project-pill");
+  const cmdkBtn = document.getElementById("cmdk-btn");
+  const pauseDaemonBtn = document.getElementById("pause-daemon-btn");
+  const cmdkBackdrop = document.getElementById("cmdk-backdrop");
+  const cmdkInput = document.getElementById("cmdk-input");
+  const cmdkList = document.getElementById("cmdk-list");
+  const cancelStreamBtn = document.getElementById("cancel-stream-btn");
+  const attachBtn = document.getElementById("attach-btn");
+  const fileAttachInput = document.getElementById("file-attach-input");
+  const attachmentBar = document.getElementById("attachment-bar");
+  const attachmentNameEl = document.getElementById("attachment-name");
+  const attachmentClearBtn = document.getElementById("attachment-clear-btn");
+  const clearCooldownsBtn = document.getElementById("clear-cooldowns-btn");
+  const keysMatrix = document.getElementById("keys-matrix");
+  const shipyardRefreshBtn = document.getElementById("shipyard-refresh-btn");
+  const approvalsSummary = document.getElementById("approvals-summary");
+  const approvalsList = document.getElementById("approvals-list");
+  const buildsList = document.getElementById("builds-list");
+  const extensionsList = document.getElementById("extensions-list");
+  const timelineRefreshBtn = document.getElementById("timeline-refresh-btn");
+  const eventFilters = document.getElementById("event-filters");
+  const eventsList = document.getElementById("events-list");
+  const scheduleForm = document.getElementById("schedule-form");
+  const scheduleTitleInput = document.getElementById("schedule-title-input");
+  const scheduleIntervalSelect = document.getElementById("schedule-interval-select");
+  const schedulesList = document.getElementById("schedules-list");
+  const connectorsList = document.getElementById("connectors-list");
+  const backupCreateBtn = document.getElementById("backup-create-btn");
+  const backupsList = document.getElementById("backups-list");
+  const micLevelBtn = document.getElementById("mic-level-btn");
+  const micMeterFill = document.getElementById("mic-meter-fill");
+  const micMeterRole = document.getElementById("mic-meter-role");
+  const micLevelText = document.getElementById("mic-level-text");
+  const ttsVoiceSelect = document.getElementById("tts-voice-select");
+  const ttsRateRange = document.getElementById("tts-rate-range");
+  const ttsRateVal = document.getElementById("tts-rate-val");
+  const ttsSaveBtn = document.getElementById("tts-save-btn");
 
   // Deck controls
   const laneSelect = document.getElementById("lane-select");
@@ -99,6 +138,11 @@
   let lastBlobUrl = "";
   let routeTimer = null;
   let bannerTimer = null;
+  let activeStreamCtrl = null;
+  let pendingAttachment = null;
+  let activeEventKind = "all";
+  let daemonPaused = false;
+  let cmdkIndex = 0;
 
   function showBanner(msg, isErr) {
     if (!globalBanner) return;
@@ -274,7 +318,20 @@
       el.classList.toggle("is-active", k === name);
     }
     if (topbarView) topbarView.textContent = VIEW_LABELS[name] || name;
-    if (name === "brain") renderBrain();
+    if (name === "brain") {
+      renderBrain();
+      loadKeys();
+    }
+    if (name === "shipyard") {
+      loadShipyard();
+      loadApprovals();
+    }
+    if (name === "timeline") {
+      loadEvents(activeEventKind);
+      loadSchedules();
+      loadConnectors();
+      loadBackups();
+    }
     if (name === "machine") {
       loadObservatory();
       loadDefense();
@@ -564,8 +621,9 @@
       thinkingLabel.textContent = targetSelect.value ? `Calling ${targetSelect.value}… ${s}s` : `Routing ${laneSelect.value}… ${s}s`;
     }, 100);
 
-    appendMessage("user", text, noMemoryBox.checked ? "You · Stealth" : "You");
+    appendMessage("user", pendingAttachment ? `${text}\n\n[Attached: ${pendingAttachment.name}]` : text, noMemoryBox.checked ? "You · Stealth" : "You");
     setStatus("Routing…", "warn");
+    activeStreamCtrl = new AbortController();
 
     try {
       const useTools = Boolean(agentModeBox && agentModeBox.checked);
@@ -575,26 +633,65 @@
         no_memory: Boolean(noMemoryBox.checked),
         agent_mode: useTools,
       };
+      if (pendingAttachment) payload.attachment_text = pendingAttachment.text;
       if (sessionId && !noMemoryBox.checked) payload.session_id = sessionId;
       if (targetSelect.value) {
         payload.target = targetSelect.value;
         payload.pin_target = true;
       }
 
-      const resp = await fetch("/api/chat", {
+      const resp = await fetch("/api/chat/stream", {
         method: "POST",
         headers: apiHeaders(true),
         body: JSON.stringify(payload),
+        signal: activeStreamCtrl.signal,
       });
       if (handleAuthStatus(resp.status)) return;
-      const data = await resp.json();
+      if (!resp.ok || !resp.body) {
+        const errData = await resp.json().catch(() => ({}));
+        setStatus(errData.error_code || `http_${resp.status}`, "err");
+        appendMessage("system", `Request failed: ${errData.error_code || resp.status}`, "");
+        return;
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let data = null;
+      const liveTools = [];
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() || "";
+        for (const ln of lines) {
+          if (!ln.trim()) continue;
+          let ev = null;
+          try { ev = JSON.parse(ln); } catch (_e) { continue; }
+          if (ev.event === "status") {
+            thinkingLabel.textContent = `${ev.stage || "working"} (${ev.lane || laneSelect.value})…`;
+          } else if (ev.event === "tool" && ev.tool) {
+            liveTools.push(ev.tool);
+            thinkingLabel.textContent = `Ran ${ev.tool.capability} (${ev.tool.ok ? "ok" : "err"})…`;
+          } else if (ev.event === "done" || ev.event === "error") {
+            data = ev;
+          }
+        }
+      }
+      if (!data) {
+        setStatus("Cancelled", "warn");
+        return;
+      }
       if (data.session_id && !noMemoryBox.checked) sessionId = data.session_id;
+      pendingAttachment = null;
+      if (attachmentBar) attachmentBar.classList.add("is-hidden");
 
       const fb = Array.isArray(data.fallback_from) ? data.fallback_from : [];
       const prov = data.provider || "none";
       const mod = data.model || "none";
       const lat = typeof data.latency_ms === "number" ? `${data.latency_ms}ms` : "-";
-      const tcalls = Array.isArray(data.tool_calls) ? data.tool_calls : [];
+      const tcalls = Array.isArray(data.tool_calls) && data.tool_calls.length ? data.tool_calls : liveTools;
       const toolSuffix = tcalls.length > 0 ? ` · ${tcalls.length} tool${tcalls.length === 1 ? "" : "s"}` : "";
       const scoreSuffix = typeof data.score === "number" ? ` · ${data.score}/10` : "";
       const chain = fb.length > 0 ? `${fb.join(" → ")} → ${prov}:${mod} (${lat})${toolSuffix}${scoreSuffix}` : `${prov}:${mod} (${lat})${toolSuffix}${scoreSuffix}`;
@@ -605,20 +702,26 @@
         appendMessage("assistant", data.text || "", `${prov} · ${mod} · ${lat}${toolSuffix}${scoreSuffix}`, tcalls);
         if (voiceReplyBox && voiceReplyBox.checked && data.text) speakText(data.text);
         if (!noMemoryBox.checked) loadSessions();
-        // Refresh Brain ledger stats asynchronously so reliability badges stay live.
         refreshStatus();
       } else {
-        const err = data.error_code || data.outcome || `http_${resp.status}`;
+        const err = data.error_code || data.outcome || "error";
         traceText.textContent = `${chain} · ${err}`;
         setStatus(err, "err");
         appendMessage("system", data.text || `Request failed: ${err}. Try another lane or pin a different model in Brain, then send again.`, chain, tcalls);
         refreshStatus();
       }
-    } catch (_err) {
-      traceText.textContent = "Network error communicating with server";
-      setStatus("Error", "err");
-      appendMessage("system", "Network error communicating with the ELORA server. Check that it is still running, then try again.", "");
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        traceText.textContent = "Cancelled by user";
+        setStatus("Cancelled", "warn");
+        appendMessage("system", "Generation cancelled.", "");
+      } else {
+        traceText.textContent = "Network error communicating with server";
+        setStatus("Error", "err");
+        appendMessage("system", "Network error communicating with the ELORA server. Check that it is still running, then try again.", "");
+      }
     } finally {
+      activeStreamCtrl = null;
       clearInterval(routeTimer);
       routeTimer = null;
       busy = false;
@@ -1430,4 +1533,600 @@
   refreshStatus();
   loadSessions();
   loadVoiceStatus();
+
+  // ----- Command Centre Wave 3 loaders & controls -----
+
+  async function loadProject() {
+    if (!projectPill) return;
+    try {
+      const resp = await fetch("/api/project", { method: "GET", headers: apiHeaders(false) });
+      if (!resp.ok) return;
+      const d = await resp.json();
+      const p = d.project || {};
+      if (p.branch) {
+        projectPill.textContent = `${p.name} · ${p.branch}${p.dirty_count ? ` · ${p.dirty_count} dirty` : ""}`;
+        projectPill.classList.remove("is-hidden");
+      }
+    } catch (_e) {}
+  }
+
+  async function loadDaemonPause() {
+    if (!pauseDaemonBtn) return;
+    try {
+      const resp = await fetch("/api/daemon/pause", { method: "GET", headers: apiHeaders(false) });
+      if (!resp.ok) return;
+      const d = await resp.json();
+      daemonPaused = Boolean(d.paused);
+      pauseDaemonBtn.textContent = daemonPaused ? "Resume" : "Pause";
+      pauseDaemonBtn.title = daemonPaused ? "Daemon is paused — click to resume" : "Pause background daemon";
+    } catch (_e) {}
+  }
+
+  async function toggleDaemonPause() {
+    try {
+      const resp = await fetch("/api/daemon/pause", {
+        method: "POST",
+        headers: apiHeaders(true),
+        body: JSON.stringify({ paused: !daemonPaused }),
+      });
+      if (!resp.ok) return;
+      const d = await resp.json();
+      daemonPaused = Boolean(d.paused);
+      if (pauseDaemonBtn) pauseDaemonBtn.textContent = daemonPaused ? "Resume" : "Pause";
+      showBanner(daemonPaused ? "Daemon paused — queued goals will wait." : "Daemon resumed.", false);
+    } catch (_e) {}
+  }
+
+  async function loadKeys() {
+    if (!keysMatrix) return;
+    try {
+      const resp = await fetch("/api/keys", { method: "GET", headers: apiHeaders(false) });
+      if (!resp.ok) return;
+      const d = await resp.json();
+      clearEl(keysMatrix);
+      for (const k of d.keys || []) {
+        const b = document.createElement("span");
+        b.className = `state-badge ${k.present ? "state-live" : "state-cool"}`;
+        b.textContent = `${k.env}: ${k.status}`;
+        keysMatrix.appendChild(b);
+      }
+    } catch (_e) {}
+  }
+
+  async function clearCooldowns() {
+    try {
+      const resp = await fetch("/api/cooldowns/clear", { method: "POST", headers: apiHeaders(true), body: "{}" });
+      if (!resp.ok) return;
+      const d = await resp.json();
+      showBanner(`Cleared ${d.cleared || 0} route cooldown(s).`, false);
+      refreshStatus();
+    } catch (_e) {}
+  }
+
+  async function loadApprovals() {
+    if (!approvalsList) return;
+    try {
+      const resp = await fetch("/api/approvals", { method: "GET", headers: apiHeaders(false) });
+      if (!resp.ok) return;
+      const d = await resp.json();
+      const items = d.approvals || [];
+      if (approvalsSummary) {
+        approvalsSummary.textContent = `${d.pending || 0} pending / ${items.length} total approval request(s).`;
+      }
+      clearEl(approvalsList);
+      if (items.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No approval requests.";
+        approvalsList.appendChild(p);
+        return;
+      }
+      for (const ap of items) {
+        const row = document.createElement("div");
+        row.className = "ops-row";
+        const top = document.createElement("div");
+        top.className = "ops-row-top";
+        top.textContent = `${ap.status} · ${ap.kind} · risk=${ap.risk}`;
+        const title = document.createElement("div");
+        title.className = "ops-row-title";
+        title.textContent = ap.summary;
+        row.appendChild(top);
+        row.appendChild(title);
+        if (ap.status === "pending") {
+          const acts = document.createElement("div");
+          acts.className = "ops-row-actions";
+          for (const dec of ["approve", "deny"]) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "btn-subtle";
+            btn.textContent = dec === "approve" ? "Approve" : "Deny";
+            btn.addEventListener("click", async () => {
+              await fetch("/api/approvals/decide", {
+                method: "POST",
+                headers: apiHeaders(true),
+                body: JSON.stringify({ id: ap.id, decision: dec }),
+              });
+              loadApprovals();
+            });
+            acts.appendChild(btn);
+          }
+          row.appendChild(acts);
+        }
+        approvalsList.appendChild(row);
+      }
+    } catch (_e) {}
+  }
+
+  async function shipyardAct(action, name) {
+    try {
+      const resp = await fetch("/api/shipyard/action", {
+        method: "POST",
+        headers: apiHeaders(true),
+        body: JSON.stringify({ action, name }),
+      });
+      const d = await resp.json();
+      showBanner(`${action} ${name}: ${d.ok ? "ok" : (d.error || d.error_code || "failed")}`, !d.ok);
+      loadShipyard();
+    } catch (_e) {
+      showBanner(`Shipyard ${action} failed.`, true);
+    }
+  }
+
+  async function loadShipyard() {
+    if (!buildsList || !extensionsList) return;
+    try {
+      const resp = await fetch("/api/shipyard", { method: "GET", headers: apiHeaders(false) });
+      if (!resp.ok) return;
+      const d = await resp.json();
+      clearEl(buildsList);
+      const builds = d.builds || [];
+      if (builds.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No builds in tmp/builds yet.";
+        buildsList.appendChild(p);
+      } else {
+        for (const b of builds) {
+          const row = document.createElement("div");
+          row.className = "ops-row";
+          const top = document.createElement("div");
+          top.className = "ops-row-top";
+          top.textContent = `${b.name} · ${b.ok ? "tests pass" : "failed"} · ${(b.files || []).length} files`;
+          row.appendChild(top);
+          const acts = document.createElement("div");
+          acts.className = "ops-row-actions";
+          for (const [act, label] of [["pack", "Pack"], ["deploy", "Deploy"], ["rollback", "Rollback"]]) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "btn-quiet";
+            btn.textContent = label;
+            btn.addEventListener("click", () => shipyardAct(act, b.name));
+            acts.appendChild(btn);
+          }
+          row.appendChild(acts);
+          buildsList.appendChild(row);
+        }
+      }
+      clearEl(extensionsList);
+      const exts = d.extensions || [];
+      if (exts.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No extension candidates in tmp/candidates yet.";
+        extensionsList.appendChild(p);
+      } else {
+        for (const ex of exts) {
+          const row = document.createElement("div");
+          row.className = "ops-row";
+          const top = document.createElement("div");
+          top.className = "ops-row-top";
+          top.textContent = `${ex.name} · ${ex.status} · risk=${ex.risk || "low"}`;
+          row.appendChild(top);
+          const acts = document.createElement("div");
+          acts.className = "ops-row-actions";
+          for (const [act, label] of [["extension_test", "Test"], ["extension_integrate", "Integrate"], ["extension_rollback", "Rollback"]]) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "btn-quiet";
+            btn.textContent = label;
+            btn.addEventListener("click", () => shipyardAct(act, ex.name));
+            acts.appendChild(btn);
+          }
+          row.appendChild(acts);
+          extensionsList.appendChild(row);
+        }
+      }
+    } catch (_e) {}
+  }
+
+  async function loadEvents(kind) {
+    if (!eventsList) return;
+    activeEventKind = kind || activeEventKind || "all";
+    try {
+      const resp = await fetch(`/api/events?kind=${encodeURIComponent(activeEventKind)}&limit=60`, {
+        method: "GET",
+        headers: apiHeaders(false),
+      });
+      if (!resp.ok) return;
+      const d = await resp.json();
+      clearEl(eventsList);
+      const items = d.events || [];
+      if (items.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No events recorded for this filter.";
+        eventsList.appendChild(p);
+        return;
+      }
+      for (const ev of items) {
+        const row = document.createElement("div");
+        row.className = "ops-row";
+        const top = document.createElement("div");
+        top.className = "ops-row-top";
+        const when = ev.ts ? new Date(ev.ts * 1000).toLocaleTimeString([], { hour12: false }) : "-";
+        top.textContent = `${when} · ${ev.kind} · ${ev.title}`;
+        row.appendChild(top);
+        if (ev.detail) {
+          const det = document.createElement("div");
+          det.className = "ops-row-title";
+          det.textContent = ev.detail;
+          row.appendChild(det);
+        }
+        eventsList.appendChild(row);
+      }
+    } catch (_e) {}
+  }
+
+  async function loadSchedules() {
+    if (!schedulesList) return;
+    try {
+      const resp = await fetch("/api/schedules", { method: "GET", headers: apiHeaders(false) });
+      if (!resp.ok) return;
+      const d = await resp.json();
+      clearEl(schedulesList);
+      const items = d.schedules || [];
+      if (items.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No schedules configured.";
+        schedulesList.appendChild(p);
+        return;
+      }
+      for (const s of items) {
+        const row = document.createElement("div");
+        row.className = "ops-row";
+        const top = document.createElement("div");
+        top.className = "ops-row-top";
+        top.textContent = `${s.enabled ? "ACTIVE" : "PAUSED"} · every ${Math.round((s.interval_s || 0) / 60)}m · runs=${s.runs || 0}`;
+        const title = document.createElement("div");
+        title.className = "ops-row-title";
+        title.textContent = s.title;
+        const acts = document.createElement("div");
+        acts.className = "ops-row-actions";
+        const tog = document.createElement("button");
+        tog.type = "button";
+        tog.className = "btn-quiet";
+        tog.textContent = s.enabled ? "Pause" : "Resume";
+        tog.addEventListener("click", async () => {
+          await fetch("/api/schedules/toggle", {
+            method: "POST",
+            headers: apiHeaders(true),
+            body: JSON.stringify({ id: s.id, enabled: !s.enabled }),
+          });
+          loadSchedules();
+        });
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "btn-quiet";
+        del.textContent = "Delete";
+        del.addEventListener("click", async () => {
+          await fetch("/api/schedules/delete", {
+            method: "POST",
+            headers: apiHeaders(true),
+            body: JSON.stringify({ id: s.id }),
+          });
+          loadSchedules();
+        });
+        acts.appendChild(tog);
+        acts.appendChild(del);
+        row.appendChild(top);
+        row.appendChild(title);
+        row.appendChild(acts);
+        schedulesList.appendChild(row);
+      }
+    } catch (_e) {}
+  }
+
+  async function loadConnectors() {
+    if (!connectorsList) return;
+    try {
+      const resp = await fetch("/api/connectors", { method: "GET", headers: apiHeaders(false) });
+      if (!resp.ok) return;
+      const d = await resp.json();
+      clearEl(connectorsList);
+      for (const c of d.connectors || []) {
+        const row = document.createElement("div");
+        row.className = "ops-row";
+        const top = document.createElement("div");
+        top.className = "ops-row-top";
+        top.textContent = `${c.name} · ${c.status}`;
+        const det = document.createElement("div");
+        det.className = "ops-row-title";
+        det.textContent = c.detail;
+        row.appendChild(top);
+        row.appendChild(det);
+        connectorsList.appendChild(row);
+      }
+    } catch (_e) {}
+  }
+
+  async function loadBackups() {
+    if (!backupsList) return;
+    try {
+      const resp = await fetch("/api/backups", { method: "GET", headers: apiHeaders(false) });
+      if (!resp.ok) return;
+      const d = await resp.json();
+      clearEl(backupsList);
+      const items = d.backups || [];
+      if (items.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No backups yet.";
+        backupsList.appendChild(p);
+        return;
+      }
+      for (const b of items.slice(0, 6)) {
+        const row = document.createElement("div");
+        row.className = "ops-row";
+        const top = document.createElement("div");
+        top.className = "ops-row-top";
+        top.textContent = `${b.name} · ${Math.round((b.size_bytes || 0) / 1024)} KB`;
+        row.appendChild(top);
+        backupsList.appendChild(row);
+      }
+    } catch (_e) {}
+  }
+
+  async function populateTtsVoices() {
+    if (!ttsVoiceSelect) return;
+    try {
+      const resp = await fetch("/api/voice/status", { method: "GET", headers: apiHeaders(false) });
+      if (!resp.ok) return;
+      const d = await resp.json();
+      clearEl(ttsVoiceSelect);
+      const def = document.createElement("option");
+      def.value = "";
+      def.textContent = "System default";
+      ttsVoiceSelect.appendChild(def);
+      for (const v of d.voices || []) {
+        const o = document.createElement("option");
+        o.value = v;
+        o.textContent = v;
+        ttsVoiceSelect.appendChild(o);
+      }
+      if (d.tts_voice) ttsVoiceSelect.value = d.tts_voice;
+      if (ttsRateRange && typeof d.tts_rate === "number") {
+        ttsRateRange.value = String(d.tts_rate);
+        if (ttsRateVal) ttsRateVal.textContent = String(d.tts_rate);
+      }
+    } catch (_e) {}
+  }
+
+  async function testMicLevel() {
+    if (!micLevelBtn || !micLevelText || !micMeterFill) return;
+    micLevelBtn.disabled = true;
+    micLevelText.textContent = "Sampling microphone for 1s…";
+    try {
+      const resp = await fetch("/api/voice/level", {
+        method: "POST",
+        headers: apiHeaders(true),
+        body: JSON.stringify({ duration: 1.0, device: micSelect ? micSelect.value : "" }),
+      });
+      const d = await resp.json();
+      if (!d.ok) {
+        micLevelText.textContent = `Mic probe failed: ${d.error || "unavailable"}`;
+        return;
+      }
+      const pct = Math.min(100, Math.round((d.peak || 0) * 100));
+      micMeterFill.style.width = `${pct}%`;
+      if (micMeterRole) micMeterRole.setAttribute("aria-valuenow", String(pct));
+      micLevelText.textContent = `${d.device} — peak ${pct}% (${d.db} dBFS) · ${d.heard_audio ? "audio detected" : "silent"}`;
+    } catch (_e) {
+      micLevelText.textContent = "Mic probe failed.";
+    } finally {
+      micLevelBtn.disabled = false;
+    }
+  }
+
+  // Wire new Command Centre listeners
+  if (cancelStreamBtn) {
+    cancelStreamBtn.addEventListener("click", () => {
+      if (activeStreamCtrl) activeStreamCtrl.abort();
+    });
+  }
+  if (attachBtn && fileAttachInput) {
+    attachBtn.addEventListener("click", () => fileAttachInput.click());
+    fileAttachInput.addEventListener("change", () => {
+      const file = fileAttachInput.files && fileAttachInput.files[0];
+      if (!file) return;
+      if (file.size > 64 * 1024) {
+        showBanner("Attachment too large (max 64 KB text file).", true);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        pendingAttachment = { name: file.name, text: String(reader.result || "") };
+        if (attachmentNameEl) attachmentNameEl.textContent = `Attached: ${file.name} (${file.size} B)`;
+        if (attachmentBar) attachmentBar.classList.remove("is-hidden");
+      };
+      reader.readAsText(file);
+    });
+  }
+  if (attachmentClearBtn) {
+    attachmentClearBtn.addEventListener("click", () => {
+      pendingAttachment = null;
+      if (fileAttachInput) fileAttachInput.value = "";
+      if (attachmentBar) attachmentBar.classList.add("is-hidden");
+    });
+  }
+  if (pauseDaemonBtn) pauseDaemonBtn.addEventListener("click", toggleDaemonPause);
+  if (clearCooldownsBtn) clearCooldownsBtn.addEventListener("click", clearCooldowns);
+  if (shipyardRefreshBtn) shipyardRefreshBtn.addEventListener("click", () => { loadShipyard(); loadApprovals(); });
+  if (timelineRefreshBtn) timelineRefreshBtn.addEventListener("click", () => { loadEvents(activeEventKind); loadSchedules(); loadConnectors(); loadBackups(); });
+  if (eventFilters) {
+    for (const btn of Array.from(eventFilters.querySelectorAll("[data-ev-kind]"))) {
+      btn.addEventListener("click", () => {
+        for (const b of Array.from(eventFilters.querySelectorAll("[data-ev-kind]"))) b.classList.remove("is-selected");
+        btn.classList.add("is-selected");
+        loadEvents(btn.dataset.evKind || "all");
+      });
+    }
+  }
+  if (scheduleForm && scheduleTitleInput && scheduleIntervalSelect) {
+    scheduleForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const title = scheduleTitleInput.value.trim();
+      if (!title) return;
+      const resp = await fetch("/api/schedules", {
+        method: "POST",
+        headers: apiHeaders(true),
+        body: JSON.stringify({ title, interval_s: Number(scheduleIntervalSelect.value || 3600), lane: laneSelect ? laneSelect.value : "coding" }),
+      });
+      if (resp.ok) {
+        scheduleTitleInput.value = "";
+        showBanner(`Schedule added: ${title}`, false);
+        loadSchedules();
+      }
+    });
+  }
+  if (backupCreateBtn) {
+    backupCreateBtn.addEventListener("click", async () => {
+      const resp = await fetch("/api/backup", { method: "POST", headers: apiHeaders(true), body: "{}" });
+      const d = await resp.json();
+      if (d.ok) {
+        showBanner(`Backup created: ${d.name} (${d.files} files)`, false);
+        loadBackups();
+      }
+    });
+  }
+  if (micLevelBtn) micLevelBtn.addEventListener("click", testMicLevel);
+  if (ttsRateRange && ttsRateVal) {
+    ttsRateRange.addEventListener("input", () => { ttsRateVal.textContent = ttsRateRange.value; });
+  }
+  if (ttsSaveBtn) {
+    ttsSaveBtn.addEventListener("click", async () => {
+      const voice = ttsVoiceSelect ? ttsVoiceSelect.value : "";
+      const rate = ttsRateRange ? Number(ttsRateRange.value) : 0;
+      await fetch("/api/voice/tts", {
+        method: "POST",
+        headers: apiHeaders(true),
+        body: JSON.stringify({ voice, rate }),
+      });
+      speakText("ELORA voice settings updated.");
+      showBanner(`Saved TTS voice: ${voice || "default"} (rate ${rate})`, false);
+    });
+  }
+
+  // Global Ctrl+K Command Palette
+  const COMMANDS = [
+    { label: "Go to Deck (Chat & Tools)", hint: "view", run: () => switchView("deck") },
+    { label: "Go to Eyes & Hands", hint: "view", run: () => switchView("hands") },
+    { label: "Go to Brain (Routes & Keys)", hint: "view", run: () => switchView("brain") },
+    { label: "Go to Shipyard (Builds & Approvals)", hint: "view", run: () => switchView("shipyard") },
+    { label: "Go to Timeline (Events & Schedules)", hint: "view", run: () => switchView("timeline") },
+    { label: "Go to Machine (Host, Ops & Vault)", hint: "view", run: () => switchView("machine") },
+    { label: "Capture live screen", hint: "action", run: () => { switchView("hands"); captureScreen(); } },
+    { label: "Scan PC & Audit shield", hint: "action", run: () => { switchView("machine"); loadObservatory(); loadDefense(); } },
+    { label: "Pause / Resume background daemon", hint: "daemon", run: () => toggleDaemonPause() },
+    { label: "Clear route cooldowns", hint: "router", run: () => clearCooldowns() },
+    { label: "Create memory & state backup", hint: "backup", run: () => { switchView("timeline"); if (backupCreateBtn) backupCreateBtn.click(); } },
+    { label: "Test microphone input level", hint: "voice", run: () => { switchView("machine"); testMicLevel(); } },
+    { label: "Toggle Tools mode", hint: "deck", run: () => { if (agentModeBox) agentModeBox.checked = !agentModeBox.checked; } },
+    { label: "Toggle Speak replies", hint: "deck", run: () => { if (voiceReplyBox) voiceReplyBox.checked = !voiceReplyBox.checked; } },
+    { label: "Toggle Stealth mode", hint: "deck", run: () => { if (noMemoryBox) noMemoryBox.checked = !noMemoryBox.checked; } },
+    { label: "Reset chat thread", hint: "deck", run: () => { switchView("deck"); resetChat(); } },
+  ];
+
+  function renderCmdk() {
+    if (!cmdkList || !cmdkInput) return;
+    const q = cmdkInput.value.trim().toLowerCase();
+    const matches = COMMANDS.filter((c) => !q || c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
+    if (cmdkIndex >= matches.length) cmdkIndex = 0;
+    clearEl(cmdkList);
+    matches.forEach((cmd, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `cmdk-item${idx === cmdkIndex ? " is-active" : ""}`;
+      const lbl = document.createElement("span");
+      lbl.textContent = cmd.label;
+      const hint = document.createElement("span");
+      hint.className = "cmdk-item-hint";
+      hint.textContent = cmd.hint;
+      btn.appendChild(lbl);
+      btn.appendChild(hint);
+      btn.addEventListener("click", () => {
+        closeCmdk();
+        cmd.run();
+      });
+      cmdkList.appendChild(btn);
+    });
+  }
+
+  function openCmdk() {
+    if (!cmdkBackdrop || !cmdkInput) return;
+    cmdkBackdrop.classList.remove("is-hidden");
+    cmdkInput.value = "";
+    cmdkIndex = 0;
+    renderCmdk();
+    cmdkInput.focus();
+  }
+
+  function closeCmdk() {
+    if (cmdkBackdrop) cmdkBackdrop.classList.add("is-hidden");
+  }
+
+  if (cmdkBtn) cmdkBtn.addEventListener("click", openCmdk);
+  if (cmdkBackdrop) {
+    cmdkBackdrop.addEventListener("click", (e) => {
+      if (e.target === cmdkBackdrop) closeCmdk();
+    });
+  }
+  if (cmdkInput) {
+    cmdkInput.addEventListener("input", () => { cmdkIndex = 0; renderCmdk(); });
+    cmdkInput.addEventListener("keydown", (e) => {
+      const q = cmdkInput.value.trim().toLowerCase();
+      const matches = COMMANDS.filter((c) => !q || c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        cmdkIndex = (cmdkIndex + 1) % Math.max(1, matches.length);
+        renderCmdk();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        cmdkIndex = (cmdkIndex - 1 + Math.max(1, matches.length)) % Math.max(1, matches.length);
+        renderCmdk();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const chosen = matches[cmdkIndex];
+        if (chosen) {
+          closeCmdk();
+          chosen.run();
+        }
+      } else if (e.key === "Escape") {
+        closeCmdk();
+      }
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (cmdkBackdrop && !cmdkBackdrop.classList.contains("is-hidden")) closeCmdk();
+      else openCmdk();
+    } else if (e.key === "Escape" && cmdkBackdrop && !cmdkBackdrop.classList.contains("is-hidden")) {
+      closeCmdk();
+    }
+  });
+
+  loadProject();
+  loadDaemonPause();
+  populateTtsVoices();
 })();

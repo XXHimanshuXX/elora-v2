@@ -18,10 +18,25 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
+from elora.builder import BuildError, Builder
 from elora.chats import ChatHistoryStore
 from elora.config import Policy, ServerLimits
+from elora.connectors import (
+    connectors_status,
+    create_backup,
+    key_status_matrix,
+    list_backups,
+    project_context,
+)
 from elora.authority import load_authority
 from elora.daemon import GoalQueue
+from elora.events import (
+    ApprovalQueue,
+    ScheduleStore,
+    collect_events,
+    is_daemon_paused,
+    set_daemon_paused,
+)
 from elora.hands import desktop as desktop_hands
 from elora.hands.registry import build_default_registry
 from elora.learning import LearningStore
@@ -33,6 +48,7 @@ from elora.planner import decompose_goal, judge_result
 from elora import voice as voice_mod
 from elora.defense import DefenseAudit
 from elora.router import RequestPolicy, Router, redact_secrets
+from elora.self_extension import SelfExtensionHarness
 from elora.skills import skills_prompt
 from elora.wake import wake_status
 
@@ -344,8 +360,27 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._handle_memory_get()
             return
 
+        get_routes = {
+            "/api/events": self._handle_events_get,
+            "/api/approvals": self._handle_approvals_get,
+            "/api/shipyard": self._handle_shipyard_get,
+            "/api/schedules": self._handle_schedules_get,
+            "/api/daemon/pause": self._handle_daemon_pause_get,
+            "/api/keys": self._handle_keys_get,
+            "/api/connectors": self._handle_connectors_get,
+            "/api/project": self._handle_project_get,
+            "/api/backups": self._handle_backups_get,
+        }
+        if path in get_routes:
+            if not self._check_api_auth(require_origin=False):
+                self._reject_auth()
+                return
+            get_routes[path]()
+            return
+
         if path in (
             "/api/chat",
+            "/api/chat/stream",
             "/api/shutdown",
             "/api/screen",
             "/api/action",
@@ -353,8 +388,16 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/voice/speak",
             "/api/voice/listen",
             "/api/voice/device",
+            "/api/voice/level",
+            "/api/voice/tts",
             "/api/goals",
             "/api/memory/delete",
+            "/api/approvals/decide",
+            "/api/shipyard/action",
+            "/api/schedules/toggle",
+            "/api/schedules/delete",
+            "/api/cooldowns/clear",
+            "/api/backup",
         ):
             self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "POST"})
             return
@@ -444,6 +487,27 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._handle_memory_delete()
             return
 
+        post_routes = {
+            "/api/chat/stream": self._handle_chat_stream,
+            "/api/approvals": self._handle_approvals_add,
+            "/api/approvals/decide": self._handle_approvals_decide,
+            "/api/shipyard/action": self._handle_shipyard_action,
+            "/api/schedules": self._handle_schedules_add,
+            "/api/schedules/toggle": self._handle_schedules_toggle,
+            "/api/schedules/delete": self._handle_schedules_delete,
+            "/api/daemon/pause": self._handle_daemon_pause_set,
+            "/api/cooldowns/clear": self._handle_cooldowns_clear,
+            "/api/backup": self._handle_backup_create,
+            "/api/voice/level": self._handle_voice_level,
+            "/api/voice/tts": self._handle_voice_tts,
+        }
+        if path in post_routes:
+            if not self._check_api_auth(require_origin=True):
+                self._reject_auth()
+                return
+            post_routes[path]()
+            return
+
         if path in _STATIC_ALLOWLIST or path in (
             "/api/status",
             "/api/observatory",
@@ -452,6 +516,12 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/voice/status",
             "/api/defense",
             "/api/ops",
+            "/api/events",
+            "/api/shipyard",
+            "/api/keys",
+            "/api/connectors",
+            "/api/project",
+            "/api/backups",
         ):
             self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "GET"})
             return
@@ -684,6 +754,429 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
         queue = GoalQueue(state_dir / "goals.json")
         goal = queue.enqueue(title, lane=lane, origin="ui")
         self._send_json(200, {"ok": True, "goal": goal})
+
+    # ----- Command Centre Wave 3 handlers -----
+
+    def _repo_root(self) -> Path:
+        return self.server.persona_path.parent.parent
+
+    def _state_dir(self) -> Path:
+        return self._repo_root() / "state"
+
+    def _read_json_body(self) -> dict | None:
+        raw, err_status = self._read_body_bounded(allow_empty=True)
+        if err_status is not None or raw is None:
+            self._send_json(err_status or 400, {"ok": False, "error_code": "bad_request"})
+            return None
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error_code": "invalid_json"})
+            return None
+        if not isinstance(data, dict):
+            self._send_json(400, {"ok": False, "error_code": "invalid_payload"})
+            return None
+        return data
+
+    def _handle_events_get(self) -> None:
+        from urllib.parse import parse_qs
+
+        qs = parse_qs(urlsplit(self.path).query)
+        kind = (qs.get("kind") or ["all"])[0]
+        try:
+            limit = int((qs.get("limit") or ["80"])[0])
+        except ValueError:
+            limit = 80
+        events = collect_events(self._state_dir(), root=self._repo_root(), kind=kind, limit=limit)
+        self._send_json(200, {"ok": True, "events": events, "kind": kind})
+
+    def _handle_approvals_get(self) -> None:
+        items = ApprovalQueue(self._state_dir() / "approvals.json").list(limit=60)
+        pending = sum(1 for i in items if i.get("status") == "pending")
+        self._send_json(200, {"ok": True, "approvals": items, "pending": pending})
+
+    def _handle_approvals_add(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        summary = str(data.get("summary") or "").strip()
+        if not summary:
+            self._send_json(400, {"ok": False, "error_code": "invalid_summary"})
+            return
+        item = ApprovalQueue(self._state_dir() / "approvals.json").request(
+            str(data.get("kind") or "action"),
+            summary,
+            detail=str(data.get("detail") or ""),
+            risk=str(data.get("risk") or "medium"),
+            payload=data.get("payload") if isinstance(data.get("payload"), dict) else {},
+        )
+        self._send_json(200, {"ok": True, "approval": item})
+
+    def _handle_approvals_decide(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        aid = str(data.get("id") or "").strip()
+        dec = str(data.get("decision") or "").strip()
+        try:
+            updated = ApprovalQueue(self._state_dir() / "approvals.json").decide(
+                aid, dec, note=str(data.get("note") or "")
+            )
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error_code": "invalid_decision", "error": str(exc)})
+            return
+        if updated is None:
+            self._send_json(404, {"ok": False, "error_code": "not_found"})
+            return
+        self._send_json(200, {"ok": True, "approval": updated})
+
+    def _handle_shipyard_get(self) -> None:
+        root = self._repo_root()
+        builds_dir = root / "tmp" / "builds"
+        builds: list[dict] = []
+        if builds_dir.is_dir():
+            for d in sorted(builds_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+                if not d.is_dir():
+                    continue
+                meta_p = d / "build_result.json"
+                meta: dict = {}
+                if meta_p.is_file():
+                    try:
+                        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError):
+                        meta = {}
+                dist_dir = d / "dist"
+                packages = sorted(p.name for p in dist_dir.glob("*.zip")) if dist_dir.is_dir() else []
+                builds.append({
+                    "name": d.name,
+                    "ok": bool(meta.get("ok")),
+                    "ts": meta.get("ts"),
+                    "files": meta.get("files") or [],
+                    "rounds": meta.get("rounds", 0),
+                    "package": meta.get("package"),
+                    "packages": packages,
+                })
+        ext_harness = SelfExtensionHarness(root)
+        proposals = ext_harness.list_proposals()
+        dep_log = root / "tmp" / "deployed" / "deployments.jsonl"
+        deployments: list[dict] = []
+        if dep_log.is_file():
+            for ln in dep_log.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]:
+                try:
+                    item = json.loads(ln)
+                    if isinstance(item, dict):
+                        deployments.append(item)
+                except json.JSONDecodeError:
+                    continue
+        self._send_json(200, {
+            "ok": True,
+            "builds": builds,
+            "extensions": proposals,
+            "deployments": deployments[::-1],
+        })
+
+    def _handle_shipyard_action(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        action = str(data.get("action") or "").strip()
+        name = str(data.get("name") or "").strip()
+        version = str(data.get("version") or "0.1.0").strip()
+        root = self._repo_root()
+        if not action or not name:
+            self._send_json(400, {"ok": False, "error_code": "invalid_request"})
+            return
+        try:
+            if action == "pack":
+                b = Builder(root / "tmp" / "builds", name=name)
+                res = b.package(version=version)
+                self._send_json(200, {"ok": True, "action": action, "result": dict(res)})
+                return
+            if action == "deploy":
+                b = Builder(root / "tmp" / "builds", name=name)
+                res = b.deploy(root / "tmp" / "deployed", version=version)
+                self._send_json(200, {"ok": bool(res.get("ok")), "action": action, "result": dict(res)})
+                return
+            if action == "rollback":
+                res = Builder.rollback_deploy(root / "tmp" / "deployed", name)
+                self._send_json(200 if res.get("ok") else 400, {"ok": bool(res.get("ok")), "action": action, "result": dict(res)})
+                return
+            if action in ("extension_test", "extension_integrate", "extension_rollback"):
+                h = SelfExtensionHarness(root)
+                if action == "extension_test":
+                    ok = h.test(name)
+                elif action == "extension_integrate":
+                    ok = h.integrate(name)
+                else:
+                    ok = h.rollback(name)
+                self._send_json(200, {"ok": bool(ok), "action": action, "name": name})
+                return
+        except BuildError as exc:
+            self._send_json(400, {"ok": False, "error_code": "build_error", "error": str(exc)})
+            return
+        self._send_json(400, {"ok": False, "error_code": "unknown_action"})
+
+    def _handle_schedules_get(self) -> None:
+        items = ScheduleStore(self._state_dir() / "schedules.json").list()
+        self._send_json(200, {"ok": True, "schedules": items})
+
+    def _handle_schedules_add(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        title = str(data.get("title") or "").strip()
+        try:
+            interval_s = int(data.get("interval_s", 3600))
+            sched = ScheduleStore(self._state_dir() / "schedules.json").add(
+                title, interval_s, lane=str(data.get("lane") or "coding")
+            )
+        except (ValueError, TypeError) as exc:
+            self._send_json(400, {"ok": False, "error_code": "invalid_schedule", "error": str(exc)})
+            return
+        self._send_json(200, {"ok": True, "schedule": sched})
+
+    def _handle_schedules_toggle(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        updated = ScheduleStore(self._state_dir() / "schedules.json").toggle(
+            str(data.get("id") or ""), bool(data.get("enabled", True))
+        )
+        self._send_json(200 if updated else 404, {"ok": bool(updated), "schedule": updated})
+
+    def _handle_schedules_delete(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        ok = ScheduleStore(self._state_dir() / "schedules.json").delete(str(data.get("id") or ""))
+        self._send_json(200 if ok else 404, {"ok": ok})
+
+    def _handle_daemon_pause_get(self) -> None:
+        self._send_json(200, {"ok": True, "paused": is_daemon_paused(self._state_dir())})
+
+    def _handle_daemon_pause_set(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        paused = set_daemon_paused(self._state_dir(), bool(data.get("paused", False)))
+        self._send_json(200, {"ok": True, "paused": paused})
+
+    def _handle_keys_get(self) -> None:
+        keys = key_status_matrix(self._repo_root() / "config" / "lanes.json")
+        self._send_json(200, {"ok": True, "keys": keys})
+
+    def _handle_cooldowns_clear(self) -> None:
+        cleared = self.server.router.breaker.clear()
+        self._send_json(200, {"ok": True, "cleared": cleared})
+
+    def _handle_connectors_get(self) -> None:
+        try:
+            items = connectors_status(self._repo_root(), self._repo_root() / "config" / "lanes.json")
+            self._send_json(200, {"ok": True, "connectors": items})
+        except Exception as exc:
+            self._send_json(500, {"ok": False, "error_code": "connectors_error", "error": type(exc).__name__})
+
+    def _handle_project_get(self) -> None:
+        self._send_json(200, {"ok": True, "project": project_context(self._repo_root())})
+
+    def _handle_backups_get(self) -> None:
+        self._send_json(200, {"ok": True, "backups": list_backups(self._repo_root())})
+
+    def _handle_backup_create(self) -> None:
+        res = create_backup(self._repo_root())
+        self._send_json(200, res)
+
+    def _handle_voice_level(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        try:
+            dur = float(data.get("duration", 1.0))
+        except (TypeError, ValueError):
+            dur = 1.0
+        dev = data.get("device")
+        res = voice_mod.measure_input_level(duration_s=dur, device=(str(dev) if dev else None))
+        self._send_json(200 if res.get("ok") else 400, res)
+
+    def _handle_voice_tts(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        voice_name = data.get("voice")
+        rate = data.get("rate")
+        try:
+            rate_i = int(rate) if rate is not None else None
+        except (TypeError, ValueError):
+            self._send_json(400, {"ok": False, "error_code": "invalid_rate"})
+            return
+        res = voice_mod.set_tts_settings(
+            voice_name=(str(voice_name) if voice_name is not None else None),
+            rate=rate_i,
+        )
+        self._send_json(200, res)
+
+    def _handle_chat_stream(self) -> None:
+        """NDJSON live progress stream for Deck chat (supports AbortController cancel)."""
+        data = self._read_json_body()
+        if data is None:
+            return
+        message = str(data.get("message") or "").strip()
+        if not message:
+            self._send_json(400, {"ok": False, "error_code": "invalid_message"})
+            return
+        attachment_text = str(data.get("attachment_text") or "").strip()[:16000]
+        if attachment_text:
+            message = f"{message}\n\n[Attached file content]\n{attachment_text}"
+        default_lane = "fast" if "fast" in self.server.router.lanes else next(iter(self.server.router.lanes), "fast")
+        lane = str(data.get("lane") or default_lane)
+        if lane not in self.server.router.lanes:
+            lane = default_lane
+        no_memory = bool(data.get("no_memory", False))
+        agent_mode = bool(data.get("agent_mode", False))
+        sid_raw = str(data.get("session_id") or "")
+        session_id = sid_raw if _SESSION_ID_RE.match(sid_raw) else secrets.token_urlsafe(16)
+        preferred_target = str(data.get("target") or "").strip() or None
+        pin_target = bool(data.get("pin_target", False))
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", CSP_HEADER)
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def _emit(obj: dict) -> bool:
+            try:
+                line = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+                self.wfile.write(line)
+                self.wfile.flush()
+                return True
+            except OSError:
+                return False
+
+        try:
+            plan = decompose_goal(message) if agent_mode else []
+            _emit({"event": "status", "stage": "planning", "lane": lane, "agent_mode": agent_mode, "plan": plan})
+
+            system_prompt = build_system_prompt(
+                self.server.persona_path,
+                profile_path=self.server.profile_path,
+                skill_text=skills_prompt(self.server.persona_path.parent / "skills"),
+                include_memory=not no_memory,
+            )
+            base_rp = self.server.request_policy
+            cats = set(base_rp.allowed_data_categories)
+            for c in ("code", "reasoning", "vision"):
+                cats.discard(c)
+            if lane in ("coding", "reasoning", "vision"):
+                cats.add("code" if lane == "coding" else lane)
+            if no_memory:
+                cats.discard("memory")
+            elif "memory" in base_rp.allowed_data_categories:
+                cats.add("memory")
+            req_policy = RequestPolicy(base_rp.approved_providers, frozenset(cats or {"chat"}))
+
+            if agent_mode:
+                state_dir = self._state_dir()
+                lessons_text = LearningStore(state_dir).system_prompt_addition()
+                agent_sys = f"{system_prompt}\n\n{lessons_text}".strip() if lessons_text else system_prompt
+                reg = build_default_registry()
+                reg.load_integrated(self._repo_root() / "tmp" / "candidates")
+                auth = load_authority(state_dir / "authority.json")
+                enabled = reg.all_groups() if auth.get("granted") else ["files", "system"]
+                agent_lane = lane
+                if not any(t.enabled and t.supports_tools for t in self.server.router.lanes.get(agent_lane, [])):
+                    for cand in ("coding", "reasoning", "fast"):
+                        if any(t.enabled and t.supports_tools for t in self.server.router.lanes.get(cand, [])):
+                            agent_lane = cand
+                            break
+                _emit({"event": "status", "stage": "executing", "lane": agent_lane, "tools_count": len(reg.schemas_for(enabled))})
+                t0 = time.monotonic()
+                out = run_goal(message, self.server.router, reg, self.server.policy, req_policy, enabled, agent_sys, lane=agent_lane)
+                elapsed_ms = int(out.get("latency_ms") or (time.monotonic() - t0) * 1000)
+                trace = out.get("trace") or []
+                for tc in trace:
+                    _emit({"event": "tool", "tool": tc})
+                ok = out.get("status") == "done"
+                safe_text = redact_secrets(str(out.get("text") or ""))
+                verdict = judge_result(message, out, trace=trace)
+                if not no_memory:
+                    try:
+                        ls = LearningStore(state_dir)
+                        ls.record({
+                            "id": session_id[:12],
+                            "origin": f"chat:{agent_lane}",
+                            "title": message[:200],
+                            "status": "done" if (ok and verdict["passed"]) else "failed",
+                            "error": "" if (ok and verdict["passed"]) else ("; ".join(verdict["reasons"]) or str(out.get("blocked") or "")),
+                            "summary": safe_text[:200] if ok else "",
+                            "attempts": int(out.get("steps") or 1),
+                        })
+                        ls.consolidate()
+                    except Exception:
+                        pass
+                if ok and not no_memory:
+                    self.server.sessions.record_turn(session_id, message, safe_text)
+                    self.server.chat_history.record_turn(
+                        session_id, message, safe_text, lane=agent_lane,
+                        provider=str(out.get("provider") or "agent"),
+                        model=str(out.get("model") or agent_lane),
+                        latency_ms=elapsed_ms,
+                    )
+                _emit({
+                    "event": "done",
+                    "ok": ok,
+                    "text": safe_text or f"Agent stopped ({out.get('status')}): {redact_secrets(str(out.get('blocked') or 'unknown'))}",
+                    "provider": str(out.get("provider") or "agent"),
+                    "model": str(out.get("model") or agent_lane),
+                    "outcome": str(out.get("status") or ""),
+                    "latency_ms": elapsed_ms,
+                    "fallback_from": [redact_secrets(str(x)) for x in (out.get("fallback_from") or [])],
+                    "error_code": "" if ok else redact_secrets(str(out.get("blocked") or out.get("status") or "agent_error")),
+                    "session_id": session_id,
+                    "agent_mode": True,
+                    "steps": int(out.get("steps") or 0),
+                    "tool_calls": trace,
+                    "score": verdict["score"],
+                    "judge": verdict,
+                    "plan": plan,
+                })
+                return
+
+            messages: list[dict] = []
+            if system_prompt:
+                messages.append({"role": "system", "content": system_prompt})
+            if not no_memory:
+                messages.extend(self.server.sessions.get_history(session_id))
+            messages.append({"role": "user", "content": message})
+            _emit({"event": "status", "stage": "routing", "lane": lane})
+            result = self.server.router.ask(messages, lane, req_policy, preferred_target=preferred_target, pin_target=pin_target)
+            safe_text = redact_secrets(result.text)
+            if result.ok and not no_memory:
+                self.server.sessions.record_turn(session_id, message, safe_text)
+                self.server.chat_history.record_turn(
+                    session_id, message, safe_text, lane=lane,
+                    provider=str(result.provider), model=str(result.model), latency_ms=int(result.latency_ms),
+                )
+            _emit({
+                "event": "done",
+                "ok": bool(result.ok),
+                "text": safe_text,
+                "provider": str(result.provider),
+                "model": str(result.model),
+                "outcome": redact_secrets(result.outcome),
+                "latency_ms": int(result.latency_ms),
+                "fallback_from": [redact_secrets(item) for item in result.fallback_from],
+                "error_code": redact_secrets(result.error_code),
+                "session_id": session_id,
+                "agent_mode": False,
+                "tool_calls": [],
+            })
+        except Exception:
+            _emit({"event": "error", "ok": False, "error_code": "internal_error"})
 
     def _handle_chat(self) -> None:
         raw, err_status = self._read_body_bounded(allow_empty=False)

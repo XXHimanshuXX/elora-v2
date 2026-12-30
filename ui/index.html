@@ -30,6 +30,14 @@
           <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="6" cy="5.5" r="2.2"/><circle cx="18" cy="9" r="2.2"/><circle cx="10" cy="18.5" r="2.2"/><path d="M8.1 6.2l7.8 2M16.6 11l-5 5.8M8.2 17.2L6.8 7.7"/></svg>
           <span class="tab-label">Brain</span>
         </button>
+        <button type="button" class="view-tab" data-view="shipyard" role="tab" id="tab-shipyard" aria-selected="false" aria-controls="view-shipyard" tabindex="-1">
+          <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+          <span class="tab-label">Shipyard</span>
+        </button>
+        <button type="button" class="view-tab" data-view="timeline" role="tab" id="tab-timeline" aria-selected="false" aria-controls="view-timeline" tabindex="-1">
+          <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+          <span class="tab-label">Timeline</span>
+        </button>
         <button type="button" class="view-tab" data-view="machine" role="tab" id="tab-machine" aria-selected="false" aria-controls="view-machine" tabindex="-1">
           <svg class="icon tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4" rx="0.5"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg>
           <span class="tab-label">Machine</span>
@@ -39,8 +47,13 @@
 
     <div class="stage-col">
       <div class="topbar">
-        <span class="topbar-view" id="topbar-view">Deck</span>
+        <div class="topbar-left">
+          <span class="topbar-view" id="topbar-view">Deck</span>
+          <span class="project-pill is-hidden" id="project-pill" title="Active repository context"></span>
+        </div>
         <div class="topbar-right">
+          <button type="button" id="cmdk-btn" class="btn-quiet btn-cmdk" title="Open Command Palette (Ctrl+K)">Commands <kbd>Ctrl+K</kbd></button>
+          <button type="button" id="pause-daemon-btn" class="btn-quiet" title="Pause or resume background daemon">Pause</button>
           <span id="status-pill" class="pill" role="status" aria-live="polite">Linking…</span>
           <button type="button" id="stop-server-btn" class="btn-halt" title="Stop ELORA server">Halt</button>
         </div>
@@ -144,7 +157,13 @@
                 <div id="thinking" class="thinking is-hidden" aria-live="polite">
                   <span class="thinking-pulse" aria-hidden="true"></span>
                   <span id="thinking-label">Routing…</span>
+                  <button type="button" id="cancel-stream-btn" class="btn-quiet btn-cancel">Stop</button>
                 </div>
+              </div>
+
+              <div id="attachment-bar" class="attachment-bar is-hidden">
+                <span id="attachment-name"></span>
+                <button type="button" id="attachment-clear-btn" class="banner-close" aria-label="Remove attachment">&times;</button>
               </div>
 
               <div id="route-trace" class="route-trace">
@@ -153,6 +172,10 @@
               </div>
 
               <form id="chat-form" class="composer" autocomplete="off">
+                <input type="file" id="file-attach-input" class="is-hidden" accept=".txt,.md,.py,.js,.json,.log,.csv,.html,.css,.yml,.yaml,.toml">
+                <button type="button" id="attach-btn" class="btn-mic" title="Attach a text/code file to your message" aria-label="Attach file">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21.4 11.1l-8.5 8.5a5 5 0 0 1-7.1-7.1l9.2-9.2a3.3 3.3 0 0 1 4.7 4.7l-9.2 9.2a1.7 1.7 0 0 1-2.4-2.4l8.5-8.5"/></svg>
+                </button>
                 <textarea id="prompt-input" rows="1" placeholder="Message ELORA…" aria-label="Message ELORA" title="Enter to send · Shift+Enter for a new line" required></textarea>
                 <button type="button" id="listen-btn" class="btn-mic" title="Listen to the selected microphone" aria-label="Listen to microphone">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>
@@ -245,20 +268,127 @@
           </div>
         </section>
 
-        <!-- VIEW 3: BRAIN (LIVE ROUTE MATRIX & PIN ANY MODEL) -->
+        <!-- VIEW 3: BRAIN (LIVE ROUTE MATRIX, COOLDOWNS & KEYS) -->
         <section id="view-brain" class="view" role="tabpanel" aria-labelledby="tab-brain">
           <div class="view-scroll">
             <div class="plate brain-panel">
               <div class="panel-head">
                 <div class="panel-head-text">
                   <h2 class="panel-title">Live model routes</h2>
-                  <p class="panel-sub" id="brain-summary">Click any live model to pin it directly inside Deck.</p>
+                  <p class="panel-sub" id="brain-summary">Click any model to pin it directly inside Deck.</p>
                 </div>
-                <button type="button" id="brain-refresh-btn" class="btn-subtle">Refresh</button>
+                <div class="head-actions">
+                  <button type="button" id="clear-cooldowns-btn" class="btn-subtle">Clear cooldowns</button>
+                  <button type="button" id="brain-refresh-btn" class="btn-subtle">Refresh</button>
+                </div>
               </div>
               <div id="brain-grid" class="brain-grid">
                 <p class="muted-note">Reading lanes…</p>
               </div>
+            </div>
+
+            <div class="plate ops-panel section-gap">
+              <div class="panel-head">
+                <div class="panel-head-text">
+                  <h2 class="panel-title">API key presence</h2>
+                  <p class="panel-sub">Shows only whether each provider env var is configured — never secret values.</p>
+                </div>
+              </div>
+              <div id="keys-matrix" class="chip-row">
+                <p class="muted-note">Checking keys…</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: SHIPYARD (BUILDS, EXTENSIONS & APPROVAL INBOX) -->
+        <section id="view-shipyard" class="view" role="tabpanel" aria-labelledby="tab-shipyard">
+          <div class="view-scroll">
+            <div class="plate ops-panel">
+              <div class="panel-head">
+                <div class="panel-head-text">
+                  <h2 class="panel-title">Approvals inbox</h2>
+                  <p class="panel-sub" id="approvals-summary">Human-in-the-loop review queue for risky commands, diffs, and deploys.</p>
+                </div>
+                <button type="button" id="shipyard-refresh-btn" class="btn-subtle">Refresh</button>
+              </div>
+              <div id="approvals-list" class="list-stack"><p class="muted-note">No pending approvals.</p></div>
+            </div>
+
+            <div class="ops-columns section-gap">
+              <section class="plate ops-panel">
+                <div class="panel-head">
+                  <h2 class="panel-title">Builds &amp; deployments</h2>
+                </div>
+                <div id="builds-list" class="list-stack"><p class="muted-note">No builds in tmp/builds yet.</p></div>
+              </section>
+              <section class="plate ops-panel">
+                <div class="panel-head">
+                  <h2 class="panel-title">Self-extension candidates</h2>
+                </div>
+                <div id="extensions-list" class="list-stack"><p class="muted-note">No extension candidates in tmp/candidates yet.</p></div>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: TIMELINE (EVENTS, SCHEDULES, CONNECTORS & BACKUPS) -->
+        <section id="view-timeline" class="view" role="tabpanel" aria-labelledby="tab-timeline">
+          <div class="view-scroll">
+            <div class="plate ops-panel">
+              <div class="panel-head">
+                <div class="panel-head-text">
+                  <h2 class="panel-title">Live event stream</h2>
+                  <p class="panel-sub">Unified feed across tool actions, goals, perception, defense, healing, supervisor, wake, and deploys.</p>
+                </div>
+                <button type="button" id="timeline-refresh-btn" class="btn-subtle">Refresh</button>
+              </div>
+              <div id="event-filters" class="chip-row" role="group" aria-label="Filter events">
+                <button type="button" class="chip-btn is-selected" data-ev-kind="all">All</button>
+                <button type="button" class="chip-btn" data-ev-kind="action">Actions</button>
+                <button type="button" class="chip-btn" data-ev-kind="goal">Goals</button>
+                <button type="button" class="chip-btn" data-ev-kind="defense">Defense</button>
+                <button type="button" class="chip-btn" data-ev-kind="heal">Heal</button>
+                <button type="button" class="chip-btn" data-ev-kind="supervisor">Supervisor</button>
+                <button type="button" class="chip-btn" data-ev-kind="wake">Wake</button>
+                <button type="button" class="chip-btn" data-ev-kind="deploy">Deploys</button>
+              </div>
+              <div id="events-list" class="list-stack section-gap-sm"><p class="muted-note">Loading events…</p></div>
+            </div>
+
+            <div class="ops-columns section-gap">
+              <section class="plate ops-panel">
+                <div class="panel-head">
+                  <div class="panel-head-text">
+                    <h2 class="panel-title">Schedules &amp; watchers</h2>
+                    <p class="panel-sub">Recurring goals automatically enqueued by the daemon.</p>
+                  </div>
+                </div>
+                <form id="schedule-form" class="schedule-form" autocomplete="off">
+                  <input id="schedule-title-input" type="text" class="text-input" placeholder="Recurring goal title…" aria-label="Schedule title" required>
+                  <select id="schedule-interval-select" class="select-input schedule-interval" aria-label="Interval">
+                    <option value="900">15 min</option>
+                    <option value="3600" selected>1 hour</option>
+                    <option value="21600">6 hours</option>
+                    <option value="86400">Daily</option>
+                  </select>
+                  <button type="submit" class="btn-subtle">Add</button>
+                </form>
+                <div id="schedules-list" class="list-stack"><p class="muted-note">No schedules configured.</p></div>
+              </section>
+
+              <section class="plate ops-panel">
+                <div class="panel-head">
+                  <div class="panel-head-text">
+                    <h2 class="panel-title">Connectors &amp; backups</h2>
+                    <p class="panel-sub">Live integration status and one-click memory/state snapshots.</p>
+                  </div>
+                  <button type="button" id="backup-create-btn" class="btn-subtle">Create backup</button>
+                </div>
+                <div id="connectors-list" class="list-stack"><p class="muted-note">Checking connectors…</p></div>
+                <h3 class="control-title section-gap-sm">Snapshots</h3>
+                <div id="backups-list" class="list-stack"><p class="muted-note">No backups yet.</p></div>
+              </section>
             </div>
           </div>
         </section>
@@ -374,10 +504,45 @@
                 </form>
                 <div id="memory-results" class="ops-columns memory-results"></div>
               </section>
+
+              <section class="plate ops-panel" id="voice-console-panel" aria-labelledby="voice-console-title">
+                <div class="panel-head">
+                  <div class="panel-head-text">
+                    <h2 class="panel-title" id="voice-console-title">Voice &amp; Audio Diagnostics</h2>
+                    <p class="panel-sub">Test live microphone input level and configure Windows SAPI speech output.</p>
+                  </div>
+                  <button type="button" id="mic-level-btn" class="btn-subtle">Test mic level</button>
+                </div>
+                <div class="mic-meter-wrap">
+                  <div class="mic-meter-track" role="meter" aria-label="Microphone peak level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="mic-meter-role">
+                    <div class="mic-meter-fill" id="mic-meter-fill"></div>
+                  </div>
+                  <span id="mic-level-text" class="muted-note">Press Test mic level while speaking into your headset.</span>
+                </div>
+                <div class="voice-controls-row">
+                  <div class="toolbar-field voice-field">
+                    <label class="field-label" for="tts-voice-select">TTS voice</label>
+                    <select id="tts-voice-select" class="select-input"><option value="">Default</option></select>
+                  </div>
+                  <div class="toolbar-field voice-field">
+                    <label class="field-label" for="tts-rate-range">Rate (<span id="tts-rate-val">0</span>)</label>
+                    <input id="tts-rate-range" type="range" min="-5" max="5" step="1" value="0">
+                  </div>
+                  <button type="button" id="tts-save-btn" class="btn-subtle">Save &amp; test</button>
+                </div>
+              </section>
             </div>
           </div>
         </section>
       </main>
+    </div>
+  </div>
+
+  <!-- GLOBAL CTRL+K COMMAND PALETTE -->
+  <div id="cmdk-backdrop" class="cmdk-backdrop is-hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="cmdk-modal plate">
+      <input id="cmdk-input" type="text" class="cmdk-input" placeholder="Type a command…" aria-label="Search commands" autocomplete="off">
+      <div id="cmdk-list" class="cmdk-list"></div>
     </div>
   </div>
 </body>

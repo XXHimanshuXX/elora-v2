@@ -315,6 +315,22 @@ class Daemon:
         """
         perception = self._perceive(perceive, self.cycles)
         extra: dict[str, Any] = {"perception": perception} if perception is not None else {}
+        from elora.events import ScheduleStore, is_daemon_paused
+
+        state_dir = self.status_path.parent
+        if is_daemon_paused(state_dir):
+            self.cycles += 1
+            self._write_status(last_outcome="paused", paused=True, **extra)
+            return {"outcome": "paused", "paused": True, "perception": perception}
+        try:
+            for sched in ScheduleStore(state_dir / "schedules.json").due_and_mark():
+                self.queue.enqueue(
+                    sched["title"],
+                    lane=sched.get("lane") or "coding",
+                    origin=sched.get("origin") or "schedule",
+                )
+        except Exception:
+            pass
         # Pick up goals queued by another process (daemon add) before choosing work.
         self.queue.refresh()
         goal = self.queue.next_queued()
