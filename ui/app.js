@@ -2092,8 +2092,11 @@
         return;
       }
       const pct = Math.min(100, Math.round((d.peak || 0) * 100));
-      micMeterFill.style.transform = `scaleX(${Math.max(0, Math.min(1, pct / 100))})`;
-      if (micMeterRole) micMeterRole.setAttribute("aria-valuenow", String(pct));
+      const meterFrac = typeof d.db === "number" && Number.isFinite(d.db)
+        ? Math.max(0, Math.min(1, (d.db + 60) / 60))
+        : Math.max(0, Math.min(1, pct / 100));
+      micMeterFill.style.transform = `scaleX(${meterFrac})`;
+      if (micMeterRole) micMeterRole.setAttribute("aria-valuenow", String(Math.round(meterFrac * 100)));
       micLevelText.textContent = `${d.device} — peak ${pct}% (${d.db} dBFS) · ${d.heard_audio ? "audio detected" : "silent"}`;
     } catch (_e) {
       micLevelText.textContent = "Mic probe failed.";
