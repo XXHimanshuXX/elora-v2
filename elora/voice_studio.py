@@ -288,35 +288,71 @@ def build_ffmpeg_filter(profile: dict[str, Any]) -> str:
 
 
 def _render_sapi_wav(text: str, out_wav: Path, profile: dict[str, Any]) -> dict[str, Any]:
+    """Render raw SAPI WAV inside an isolated child Python process.
+
+    Running COM in a short-lived subprocess prevents pywin32 ``CoUninitialize``
+    ``IUnknown`` release faults from ever destabilizing the HTTP server.
+    """
     if sys.platform != "win32":
         return {"ok": False, "error_code": "windows_only"}
     out_wav.parent.mkdir(parents=True, exist_ok=True)
-    with base_voice._com():
-        import win32com.client
-
-        sp = base_voice._sapi_voice()
-        want_voice = str(profile.get("base_voice") or "").strip().lower()
-        if want_voice:
-            voices = sp.GetVoices()
-            for i in range(voices.Count):
-                desc = str(voices.Item(i).GetDescription())
-                if want_voice in desc.lower():
-                    sp.Voice = voices.Item(i)
-                    break
-        sp.Rate = int(round(_clamp_num(profile.get("rate", 0), -10, 10, 0)))
-        sp.Volume = int(round(_clamp_num(profile.get("volume", 95), 10, 100, 95)))
-        stream = win32com.client.Dispatch("SAPI.SpFileStream")
-        fmt = win32com.client.Dispatch("SAPI.SpAudioFormat")
-        fmt.Type = 22  # SAFT22kHz16BitMono
-        stream.Format = fmt
-        stream.Open(str(out_wav), 3, False)  # SSFMCreateForWrite
-        try:
-            sp.AudioOutputStream = stream
-            safe_txt = html.escape(text)
-            sp.Speak(f"<speak>{safe_txt}</speak>", 8)  # SVSFIsXML
-        finally:
-            stream.Close()
-    if not out_wav.is_file() or out_wav.stat().st_size <= 44:
+    payload = json.dumps(
+        {
+            "text": html.escape(text),
+            "out": str(out_wav),
+            "base_voice": str(profile.get("base_voice") or "").strip(),
+            "rate": int(round(_clamp_num(profile.get("rate", 0), -10, 10, 0))),
+            "volume": int(round(_clamp_num(profile.get("volume", 95), 10, 100, 95))),
+        },
+        ensure_ascii=True,
+    )
+    child_code = (
+        "import gc, json, sys, pythoncom, win32com.client\n"
+        "cfg = json.loads(sys.stdin.read())\n"
+        "pythoncom.CoInitialize()\n"
+        "sp = stream = fmt = voices = None\n"
+        "try:\n"
+        "    sp = win32com.client.Dispatch('SAPI.SpVoice')\n"
+        "    want = cfg['base_voice'].lower()\n"
+        "    if want:\n"
+        "        voices = sp.GetVoices()\n"
+        "        for i in range(voices.Count):\n"
+        "            v = voices.Item(i)\n"
+        "            if want in str(v.GetDescription()).lower():\n"
+        "                sp.Voice = v\n"
+        "                break\n"
+        "            v = None\n"
+        "    sp.Rate = cfg['rate']\n"
+        "    sp.Volume = cfg['volume']\n"
+        "    stream = win32com.client.Dispatch('SAPI.SpFileStream')\n"
+        "    fmt = win32com.client.Dispatch('SAPI.SpAudioFormat')\n"
+        "    fmt.Type = 22\n"
+        "    stream.Format = fmt\n"
+        "    stream.Open(cfg['out'], 3, False)\n"
+        "    try:\n"
+        "        sp.AudioOutputStream = stream\n"
+        "        sp.Speak('<speak>' + cfg['text'] + '</speak>', 8)\n"
+        "    finally:\n"
+        "        stream.Close()\n"
+        "finally:\n"
+        "    voices = fmt = stream = sp = None\n"
+        "    gc.collect()\n"
+        "    pythoncom.CoUninitialize()\n"
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", child_code],
+            input=payload,
+            capture_output=True,
+            text=True,
+            timeout=25.0,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error_code": "sapi_timeout"}
+    except OSError as exc:
+        return {"ok": False, "error_code": type(exc).__name__}
+    if proc.returncode != 0 or not out_wav.is_file() or out_wav.stat().st_size <= 44:
         return {"ok": False, "error_code": "sapi_render_failed"}
     return {"ok": True, "path": str(out_wav), "bytes": out_wav.stat().st_size}
 

@@ -163,8 +163,12 @@ def list_voices() -> list[str]:
         return []
     try:
         with _com():
-            voices = _sapi_voice().GetVoices()
-            return [str(voices.Item(i).GetDescription()) for i in range(voices.Count)]
+            sp = _sapi_voice()
+            voices = sp.GetVoices()
+            result = [str(voices.Item(i).GetDescription()) for i in range(voices.Count)]
+            voices = None
+            sp = None
+        return result
     except Exception:  # noqa: BLE001
         return []
 
@@ -221,7 +225,11 @@ def list_input_devices() -> list[str]:
         return []
     try:
         with _com():
-            return [str(tok.GetDescription()) for tok in _input_tokens()]
+            toks = _input_tokens()
+            result = [str(tok.GetDescription()) for tok in toks]
+            toks.clear()
+            toks = None
+        return result
     except Exception:  # noqa: BLE001
         return []
 
