@@ -1082,7 +1082,13 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             if agent_mode:
                 state_dir = self._state_dir()
                 lessons_text = LearningStore(state_dir).system_prompt_addition()
-                agent_sys = f"{system_prompt}\n\n{lessons_text}".strip() if lessons_text else system_prompt
+                runtime_ctx = (
+                    f"Runtime context: ELORA runs at {self.server.expected_origin} from repo {self._repo_root()}. "
+                    "You have real tools bound in this session (files.read/list/search/write, shell.run, python.exec, "
+                    "system.observe, desktop.capture/windows/click/type/key/open_app/open_url, web.fetch/request, tests.run, voice.speak). "
+                    "When asked about your own UI or frontend, inspect ui/index.html, ui/style.css, ui/app.js or call desktop.capture instead of claiming you are text-only."
+                )
+                agent_sys = "\n\n".join(p for p in (system_prompt, runtime_ctx, lessons_text) if p).strip()
                 reg = build_default_registry()
                 reg.load_integrated(self._repo_root() / "tmp" / "candidates")
                 auth = load_authority(state_dir / "authority.json")
@@ -1093,9 +1099,29 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
                         if any(t.enabled and t.supports_tools for t in self.server.router.lanes.get(cand, [])):
                             agent_lane = cand
                             break
+                goal_text = message
+                if not no_memory:
+                    hist = self.server.sessions.get_history(session_id)
+                    if not hist:
+                        saved = self.server.chat_history.load_session(session_id)
+                        if saved and isinstance(saved.get("messages"), list):
+                            hist = [
+                                {"role": m.get("role"), "content": m.get("content", "")}
+                                for m in saved["messages"]
+                                if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+                            ][-self.server.limits.max_history_turns * 2 :]
+                    if hist:
+                        recent = hist[-8:]
+                        hist_lines = [
+                            f"{m['role']}: {str(m.get('content', ''))[:500]}"
+                            for m in recent
+                            if m.get("role") in ("user", "assistant")
+                        ]
+                        if hist_lines:
+                            goal_text = "Recent conversation in this thread:\n" + "\n".join(hist_lines) + "\n\nCurrent request:\n" + message
                 _emit({"event": "status", "stage": "executing", "lane": agent_lane, "tools_count": len(reg.schemas_for(enabled))})
                 t0 = time.monotonic()
-                out = run_goal(message, self.server.router, reg, self.server.policy, req_policy, enabled, agent_sys, lane=agent_lane)
+                out = run_goal(goal_text, self.server.router, reg, self.server.policy, req_policy, enabled, agent_sys, lane=agent_lane)
                 elapsed_ms = int(out.get("latency_ms") or (time.monotonic() - t0) * 1000)
                 trace = out.get("trace") or []
                 for tc in trace:
