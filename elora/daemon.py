@@ -341,7 +341,7 @@ class Daemon:
                     lane="reasoning",
                     origin="self-training",
                 )
-                trainer.save_config({})
+                trainer.mark_run()
         except Exception:
             pass
         # Pick up goals queued by another process (daemon add) before choosing work.

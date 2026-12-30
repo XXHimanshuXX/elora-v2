@@ -83,7 +83,7 @@ def collect_events(
         if not detail:
             if cap == "desktop.ui_tree":
                 cnt = a.get("count")
-                cnt_txt = f" · {cnt} controls" if isinstance(cnt, int) else ""
+                cnt_txt = f" · {cnt} control" if cnt == 1 else (f" · {cnt} controls" if isinstance(cnt, int) else "")
                 detail = f"{a.get('title') or 'Foreground window'}{cnt_txt}"
             elif a.get("name") or a.get("target") or a.get("key"):
                 detail = str(a.get("name") or a.get("target") or a.get("key"))

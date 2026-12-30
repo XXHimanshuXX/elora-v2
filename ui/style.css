@@ -1428,8 +1428,8 @@ select option {
   left: 10px;
   padding: 3px 10px;
   border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--err);
+  color: #190607;
   font-size: 0.75rem;
   font-weight: 800;
   line-height: 1.6;
@@ -1977,8 +1977,10 @@ select option {
     padding-bottom: 14px;
   }
 
-  .list-stack {
+  .hands-side .list-stack {
     max-height: 260px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 }
 
@@ -2201,12 +2203,22 @@ select option {
   }
 
   .composer {
-    padding: 10px 12px 12px;
-    gap: 8px;
+    padding: 10px 10px 12px;
+    gap: 6px;
   }
 
   .btn-send {
-    padding: 0 12px 0 13px;
+    padding: 0 12px;
+  }
+
+  .btn-send .send-orb {
+    display: none;
+  }
+
+  .btn-mic {
+    width: 40px;
+    height: 44px;
+    flex: 0 0 40px;
   }
 
   .screen-panel {
@@ -2867,14 +2879,6 @@ body {
   box-shadow: none;
 }
 
-.deck-shell.is-history-collapsed .history-rail {
-  display: none;
-}
-
-.deck-shell.is-history-collapsed {
-  grid-template-columns: minmax(0, 1fr);
-}
-
 /* Living Presence Stage */
 .presence-stage {
   display: flex;
@@ -3208,7 +3212,8 @@ body {
   box-shadow: 0 0 8px rgba(54, 226, 180, 0.6);
 }
 
-.arm-chip.is-armed {
+.arm-chip.is-armed,
+.arm-chip.is-armed:hover {
   border-color: var(--err-line);
   background: var(--err-soft);
   color: var(--err);
@@ -3216,7 +3221,12 @@ body {
 
 .arm-chip.is-armed .switch-dot {
   background: var(--err);
+  border-color: var(--err-line);
   box-shadow: 0 0 10px rgba(255, 107, 112, 0.7);
+}
+
+.arm-chip.is-armed .switch-dot::after {
+  background: #190607;
 }
 
 /* Mobile Presence Stage */

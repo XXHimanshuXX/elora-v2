@@ -988,7 +988,7 @@
 
   async function runAction(kind, args) {
     if (!armHands.checked) {
-      const msg = `Hands are Locked — flip Locked → Armed in Eyes & Hands to run ${kind}.`;
+      const msg = `Hands are Locked — flip Locked → Armed in Senses to run ${kind}.`;
       logAction(msg);
       showBanner(msg, false);
       if (armChip) {
@@ -1294,7 +1294,7 @@
           if (a.command || a.code || a.url) {
             title.textContent = a.command || a.code || a.url;
           } else if (a.capability === "desktop.ui_tree") {
-            const countPart = typeof a.count === "number" ? ` · ${fmtNum.format(a.count)} controls` : "";
+            const countPart = typeof a.count === "number" ? ` · ${fmtNum.format(a.count)} ${a.count === 1 ? "control" : "controls"}` : "";
             title.textContent = `${a.title || (a.pid ? `PID ${a.pid}` : "Foreground window")}${countPart}`;
           } else if (a.name || a.target || a.key) {
             const bits = [a.name || a.target || a.key];
@@ -1835,7 +1835,7 @@
       showBanner(`${action} ${name}: ${res.ok ? "ok" : (res.data.error || res.data.error_code || res.status)}`, !res.ok);
       loadShipyard();
     } catch (_e) {
-      showBanner(`Shipyard ${action} failed. Check server connection.`, true);
+      showBanner(`Forge ${action} failed. Check server connection.`, true);
     }
   }
 
@@ -2370,12 +2370,14 @@
   // Global Ctrl+K Command Palette (accessible listbox, focus trap, return focus)
   let cmdkReturnFocus = null;
   const COMMANDS = [
-    { label: "Go to Deck (Chat & Tools)", hint: "view", run: () => switchView("deck") },
-    { label: "Go to Eyes & Hands", hint: "view", run: () => switchView("hands") },
-    { label: "Go to Brain (Routes & Keys)", hint: "view", run: () => switchView("brain") },
-    { label: "Go to Shipyard (Builds & Approvals)", hint: "view", run: () => switchView("shipyard") },
-    { label: "Go to Timeline (Events & Schedules)", hint: "view", run: () => switchView("timeline") },
-    { label: "Go to Machine (Host, Ops & Vault)", hint: "view", run: () => switchView("machine") },
+    { label: "Go to Presence (Living Core & Channel)", hint: "view chat deck", run: () => switchView("deck") },
+    { label: "Go to Senses (Live Screen & UI Tree)", hint: "view hands eyes", run: () => switchView("hands") },
+    { label: "Go to Mind (Routes & Keys)", hint: "view brain models", run: () => switchView("brain") },
+    { label: "Go to Forge (Builds & Approvals)", hint: "view shipyard", run: () => switchView("shipyard") },
+    { label: "Go to Life Log (Events & Schedules)", hint: "view timeline", run: () => switchView("timeline") },
+    { label: "Go to System (Host, Ops, Voice & Vault)", hint: "view machine", run: () => switchView("machine") },
+    { label: "Open Custom Voice Studio", hint: "voice studio", run: () => { switchView("machine"); const el = document.getElementById("voice-console-panel"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); } },
+    { label: "Open Autonomous Self-Training Lab", hint: "training lab", run: () => { switchView("machine"); const el = document.getElementById("training-panel"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); } },
     { label: "Capture live screen", hint: "action", run: () => { switchView("hands"); captureScreen(); } },
     { label: "Scan UI Automation elements", hint: "hands", run: () => { switchView("hands"); scanUiTree(); } },
     { label: "Scan PC & Audit shield", hint: "action", run: () => { switchView("machine"); loadObservatory(); loadDefense(); } },
@@ -2383,10 +2385,10 @@
     { label: "Clear route cooldowns", hint: "router", run: () => clearCooldowns() },
     { label: "Create memory & state backup", hint: "backup", run: () => { switchView("timeline"); if (backupCreateBtn) backupCreateBtn.click(); } },
     { label: "Test microphone input level", hint: "voice", run: () => { switchView("machine"); testMicLevel(); } },
-    { label: "Toggle Tools mode", hint: "deck", run: () => { if (agentModeBox) agentModeBox.checked = !agentModeBox.checked; } },
-    { label: "Toggle Speak replies", hint: "deck", run: () => { if (voiceReplyBox) voiceReplyBox.checked = !voiceReplyBox.checked; } },
-    { label: "Toggle Stealth mode", hint: "deck", run: () => { if (noMemoryBox) noMemoryBox.checked = !noMemoryBox.checked; } },
-    { label: "Reset chat thread", hint: "deck", run: () => { switchView("deck"); resetChat(); } },
+    { label: "Toggle Tools mode", hint: "presence", run: () => { if (agentModeBox) agentModeBox.checked = !agentModeBox.checked; } },
+    { label: "Toggle Speak replies", hint: "presence", run: () => { if (voiceReplyBox) voiceReplyBox.checked = !voiceReplyBox.checked; } },
+    { label: "Toggle Stealth mode", hint: "presence", run: () => { if (noMemoryBox) noMemoryBox.checked = !noMemoryBox.checked; } },
+    { label: "Reset chat thread", hint: "presence", run: () => { switchView("deck"); resetChat(); } },
   ];
 
   function getCmdkMatches() {
@@ -2627,7 +2629,15 @@
     if (!vsProfilesList) return;
     try {
       const res = await apiJson("/api/voice/studio", { method: "GET", headers: apiHeaders(false) });
-      if (res.authFailed || !res.ok) return;
+      if (res.authFailed) return;
+      if (!res.ok) {
+        clearEl(vsProfilesList);
+        const errP = document.createElement("p");
+        errP.className = "muted-note";
+        errP.textContent = `Could not load voice profiles (${res.data.error_code || res.status}).`;
+        vsProfilesList.appendChild(errP);
+        return;
+      }
       const d = res.data;
       const eng = d.engines || {};
       if (vsEnginesNote) {
@@ -2682,14 +2692,21 @@
           useBtn.className = "btn-subtle";
           useBtn.textContent = "Use";
           useBtn.addEventListener("click", async () => {
-            const sr = await apiJson("/api/voice/studio/select", {
-              method: "POST",
-              headers: apiHeaders(true),
-              body: JSON.stringify({ slug: p.slug }),
-            });
-            if (sr.ok) {
-              showBanner(`Active voice: ${p.name}`, false);
-              loadVoiceStudio();
+            try {
+              const sr = await apiJson("/api/voice/studio/select", {
+                method: "POST",
+                headers: apiHeaders(true),
+                body: JSON.stringify({ slug: p.slug }),
+              });
+              if (sr.authFailed) return;
+              if (sr.ok) {
+                showBanner(`Active voice: ${p.name}`, false);
+                loadVoiceStudio();
+              } else {
+                showBanner(`Could not activate voice: ${sr.data.error_code || sr.status}`, true);
+              }
+            } catch (_e) {
+              showBanner("Could not activate voice. Check server connection.", true);
             }
           });
           acts.appendChild(useBtn);
@@ -2700,14 +2717,21 @@
           delBtn.className = "btn-quiet";
           delBtn.textContent = "Delete";
           armConfirm(delBtn, "Delete", "Confirm?", async () => {
-            const dr = await apiJson("/api/voice/studio/delete", {
-              method: "POST",
-              headers: apiHeaders(true),
-              body: JSON.stringify({ slug: p.slug }),
-            });
-            if (dr.ok) {
-              showBanner(`Deleted voice profile: ${p.name}`, false);
-              loadVoiceStudio();
+            try {
+              const dr = await apiJson("/api/voice/studio/delete", {
+                method: "POST",
+                headers: apiHeaders(true),
+                body: JSON.stringify({ slug: p.slug }),
+              });
+              if (dr.authFailed) return;
+              if (dr.ok) {
+                showBanner(`Deleted voice profile: ${p.name}`, false);
+                loadVoiceStudio();
+              } else {
+                showBanner(`Could not delete voice: ${dr.data.error_code || dr.status}`, true);
+              }
+            } catch (_e) {
+              showBanner("Could not delete voice. Check server connection.", true);
             }
           });
           acts.appendChild(delBtn);
@@ -2721,14 +2745,20 @@
 
   if (vsAutoToggle) {
     vsAutoToggle.addEventListener("change", async () => {
+      const want = Boolean(vsAutoToggle.checked);
       try {
         const res = await apiJson("/api/voice/studio/autonomy", {
           method: "POST",
           headers: apiHeaders(true),
-          body: JSON.stringify({ enabled: Boolean(vsAutoToggle.checked) }),
+          body: JSON.stringify({ enabled: want }),
         });
-        if (res.ok) showBanner(vsAutoToggle.checked ? "Autonomous speech enabled (quiet hours 23:00–07:00)." : "Autonomous speech paused.", false);
-      } catch (_e) { console.warn("ELORA voice autonomy:", _e); }
+        if (res.authFailed) { vsAutoToggle.checked = !want; return; }
+        if (res.ok) showBanner(want ? "Autonomous speech enabled (quiet hours 23:00–07:00)." : "Autonomous speech paused.", false);
+        else { vsAutoToggle.checked = !want; showBanner(`Could not update autonomous speech: ${res.data.error_code || res.status}`, true); }
+      } catch (_e) {
+        vsAutoToggle.checked = !want;
+        showBanner("Could not update autonomous speech. Check server connection.", true);
+      }
     });
   }
 
@@ -2751,6 +2781,7 @@
             activate: true,
           }),
         });
+        if (res.authFailed) return;
         if (res.ok) {
           vsNameInput.value = "";
           showBanner(`Created & activated custom voice: ${name}`, false);
@@ -2758,7 +2789,9 @@
         } else {
           showBanner(`Could not save voice: ${res.data.error_code || res.status}`, true);
         }
-      } catch (_e) { console.warn("ELORA save voice:", _e); }
+      } catch (_e) {
+        showBanner("Could not save voice. Check server connection.", true);
+      }
     });
   }
 
@@ -2766,7 +2799,11 @@
     if (!trainingWeaknesses || !trainingHistory) return;
     try {
       const res = await apiJson("/api/training", { method: "GET", headers: apiHeaders(false) });
-      if (res.authFailed || !res.ok) return;
+      if (res.authFailed) return;
+      if (!res.ok) {
+        if (trainingSummary) trainingSummary.textContent = `Could not load training status (${res.data.error_code || res.status}).`;
+        return;
+      }
       const d = res.data;
       const cfg = d.config || {};
       if (trainingAutoToggle) trainingAutoToggle.checked = Boolean(cfg.enabled);
@@ -2840,17 +2877,25 @@
 
   if (trainingAutoToggle) {
     trainingAutoToggle.addEventListener("change", async () => {
+      const want = Boolean(trainingAutoToggle.checked);
       try {
         const res = await apiJson("/api/training/toggle", {
           method: "POST",
           headers: apiHeaders(true),
-          body: JSON.stringify({ enabled: Boolean(trainingAutoToggle.checked) }),
+          body: JSON.stringify({ enabled: want }),
         });
+        if (res.authFailed) { trainingAutoToggle.checked = !want; return; }
         if (res.ok) {
-          showBanner(trainingAutoToggle.checked ? "Autonomous self-training enabled (daemon will run periodic A/B cycles)." : "Autonomous self-training paused.", false);
+          showBanner(want ? "Autonomous self-training enabled (daemon will run periodic A/B cycles)." : "Autonomous self-training paused.", false);
           loadTraining();
+        } else {
+          trainingAutoToggle.checked = !want;
+          showBanner(`Could not update auto-train: ${res.data.error_code || res.status}`, true);
         }
-      } catch (_e) { console.warn("ELORA training toggle:", _e); }
+      } catch (_e) {
+        trainingAutoToggle.checked = !want;
+        showBanner("Could not update auto-train. Check server connection.", true);
+      }
     });
   }
 

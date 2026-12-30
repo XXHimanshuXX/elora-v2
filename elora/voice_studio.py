@@ -93,6 +93,7 @@ _DEFAULT_AUTONOMY: dict[str, Any] = {
 }
 
 _SPEAK_LOCK = threading.Lock()
+_RENDER_LOCK = threading.Lock()
 _LAST_AUTO_SPEAK_TS = 0.0
 
 
@@ -374,30 +375,32 @@ def synthesize_profile(
     raw_wav = out_dir / f".{profile['slug']}.raw.wav"
     final_wav = out_dir / f"{profile['slug']}.wav"
 
-    raw_res = _render_sapi_wav(clean, raw_wav, profile)
-    if not raw_res.get("ok"):
-        return raw_res
+    with _RENDER_LOCK:
+        raw_res = _render_sapi_wav(clean, raw_wav, profile)
+        if not raw_res.get("ok"):
+            return raw_res
 
-    ffmpeg = shutil.which("ffmpeg")
-    dsp_applied = False
-    if ffmpeg:
-        af = build_ffmpeg_filter(profile)
-        try:
-            proc = subprocess.run(
-                [ffmpeg, "-y", "-i", str(raw_wav), "-af", af, "-ar", "22050", "-ac", "1", str(final_wav)],
-                capture_output=True,
-                text=True,
-                timeout=20.0,
-                creationflags=_CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-            )
-            if proc.returncode == 0 and final_wav.is_file() and final_wav.stat().st_size > 44:
-                dsp_applied = True
-        except (OSError, subprocess.TimeoutExpired):
-            dsp_applied = False
-    if not dsp_applied:
-        os.replace(raw_wav, final_wav)
-    else:
-        raw_wav.unlink(missing_ok=True)
+        ffmpeg = shutil.which("ffmpeg")
+        dsp_applied = False
+        if ffmpeg:
+            af = build_ffmpeg_filter(profile)
+            try:
+                proc = subprocess.run(
+                    [ffmpeg, "-y", "-i", str(raw_wav), "-af", af, "-ar", "22050", "-ac", "1", str(final_wav)],
+                    capture_output=True,
+                    text=True,
+                    timeout=20.0,
+                    creationflags=_CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                )
+                if proc.returncode == 0 and final_wav.is_file() and final_wav.stat().st_size > 44:
+                    dsp_applied = True
+            except (OSError, subprocess.TimeoutExpired):
+                dsp_applied = False
+        if not dsp_applied:
+            os.replace(raw_wav, final_wav)
+        else:
+            raw_wav.unlink(missing_ok=True)
+        size_bytes = final_wav.stat().st_size
 
     return {
         "ok": True,
@@ -405,7 +408,7 @@ def synthesize_profile(
         "name": profile["name"],
         "dsp_applied": dsp_applied,
         "path": str(final_wav),
-        "bytes": final_wav.stat().st_size,
+        "bytes": size_bytes,
         "ts": int(time.time()),
     }
 

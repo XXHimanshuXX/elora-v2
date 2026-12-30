@@ -156,6 +156,7 @@ class SelfTrainerTests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertTrue(res["promoted"])
         self.assertGreater(res["delta"], 0.0)
+        self.assertEqual(len(res["train_summary"]), res["train_count"])
         self.assertTrue((self.root / "memory" / "lessons.json").is_file())
 
         # Regression: baseline passes, treatment fails => NOT promoted.
@@ -168,6 +169,15 @@ class SelfTrainerTests(unittest.TestCase):
         self.assertFalse(reg["promoted"])
         self.assertLess(reg["delta"], 0.0)
         self.assertEqual(trainer.status()["runs"], 2)
+
+    def test_mark_run_prevents_immediate_re_enqueue(self) -> None:
+        now = 10_000.0
+        trainer = SelfTrainer(self.root, clock=lambda: now)
+        trainer.save_config({"enabled": True, "interval_s": 3600})
+        self.assertTrue(trainer.is_due(now))
+        trainer.mark_run(now)
+        self.assertFalse(trainer.is_due(now + 10))
+        self.assertTrue(trainer.is_due(now + 3600))
 
 
 if __name__ == "__main__":

@@ -104,6 +104,13 @@ class SelfTrainer:
         _atomic_write(self.config_path, cfg)
         return cfg
 
+    def mark_run(self, now_ts: float | None = None) -> dict[str, Any]:
+        """Record that a scheduled training cycle was dispatched so it does not spam."""
+        cfg = self.load_config()
+        cfg["last_run_ts"] = int(self._clock() if now_ts is None else now_ts)
+        _atomic_write(self.config_path, cfg)
+        return cfg
+
     def detect_weaknesses(self) -> dict[str, Any]:
         """Inspect real episode failures and degraded model routes."""
         live_store = LearningStore(self.state_dir)
@@ -261,7 +268,7 @@ class SelfTrainer:
             "train_count": len(train_tasks),
             "heldout_count": len(heldout_tasks),
             "weak_origins": [w["origin"] for w in weak.get("weak_origins", [])[:4]],
-            "train_summary": train_res.get("rows", []) if isinstance(train_res, dict) else [],
+            "train_summary": train_res.get("tasks", []) if isinstance(train_res, dict) else [],
         }
         self.history_path.parent.mkdir(parents=True, exist_ok=True)
         with self.history_path.open("a", encoding="utf-8") as fh:
