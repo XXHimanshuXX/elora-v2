@@ -244,9 +244,7 @@
         row.appendChild(archBtn);
         historyList.appendChild(row);
       }
-    } catch (_err) {
-      // ignore transient error
-    }
+    } catch (_err) { console.warn("ELORA UI warning:", _err); }
   }
 
   async function openSession(sid) {
@@ -391,7 +389,7 @@
       if (window.location.hash !== `#${name}`) {
         window.history.replaceState(null, "", `#${name}`);
       }
-    } catch (_e) {}
+    } catch (_e) { console.warn("ELORA UI error:", _e); }
     if (name === "brain") {
       renderBrain();
       loadKeys();
@@ -505,7 +503,7 @@
           navigator.clipboard.writeText(body).then(() => {
             copyBtn.textContent = "Copied";
             setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
-          }).catch(() => {});
+          }).catch((e) => console.warn("ELORA UI:", e));
         });
         bar.appendChild(label);
         bar.appendChild(copyBtn);
@@ -726,6 +724,7 @@
     if (busy || stopped) return;
     busy = true;
     sendBtn.disabled = true;
+    sendBtn.setAttribute("aria-busy", "true");
     const started = performance.now();
     thinkingEl.classList.remove("is-hidden");
     thinkingLabel.textContent = targetSelect.value ? `Calling ${targetSelect.value}… 0.0s` : `Routing ${laneSelect.value}… 0.0s`;
@@ -841,6 +840,7 @@
       thinkingEl.classList.add("is-hidden");
       if (!stopped) {
         sendBtn.disabled = false;
+        sendBtn.removeAttribute("aria-busy");
         input.style.height = "";
         input.focus();
       }
@@ -859,7 +859,7 @@
       .then((data) => {
         if (!data.ok) showBanner(`Voice failed: ${data.error || data.error_code || "tts"}`, true);
       })
-      .catch(() => {});
+      .catch((e) => console.warn("ELORA UI:", e));
   }
 
   async function loadVoiceStatus() {
@@ -893,9 +893,7 @@
         voiceReplyBox.checked = false;
         voiceReplyBox.disabled = true;
       }
-    } catch (_err) {
-      // Voice is optional; keep the chat usable if status fails.
-    }
+    } catch (_err) { console.warn("ELORA UI warning:", _err); }
   }
 
   async function listenOnce() {
@@ -1005,8 +1003,9 @@
   async function loadWindows() {
     clearEl(windowsList);
     try {
-      const resp = await fetch("/api/windows", { method: "GET", headers: apiHeaders(false) });
-      const data = await resp.json();
+      const res = await apiJson("/api/windows", { method: "GET", headers: apiHeaders(false) });
+      if (res.authFailed) return;
+      const data = res.data;
       const wins = Array.isArray(data.windows) ? data.windows : [];
       if (wins.length === 0) {
         const p = document.createElement("p");
@@ -1047,8 +1046,9 @@
 
   async function loadObservatory() {
     try {
-      const resp = await fetch("/api/observatory", { method: "GET", headers: apiHeaders(false) });
-      const d = await resp.json();
+      const res = await apiJson("/api/observatory", { method: "GET", headers: apiHeaders(false) });
+      if (res.authFailed) return;
+      const d = res.data;
       if (!d.ok) return;
 
       clearEl(anatomyList);
@@ -1153,9 +1153,7 @@
         }
         portsBody.appendChild(tr);
       }
-    } catch (_err) {
-      // Keep UI quiet on transient failure
-    }
+    } catch (_err) { console.warn("ELORA UI warning:", _err); }
   }
 
   async function loadDefense() {
@@ -1193,9 +1191,7 @@
         p.textContent = `⚠ ${n}`;
         defenseFindings.appendChild(p);
       }
-    } catch (_err) {
-      // Keep the observatory usable if the shield audit fails.
-    }
+    } catch (_err) { console.warn("ELORA UI warning:", _err); }
   }
 
   async function loadOps() {
@@ -1277,9 +1273,7 @@
           opsActions.appendChild(row);
         }
       }
-    } catch (_err) {
-      // keep UI usable
-    }
+    } catch (_err) { console.warn("ELORA UI warning:", _err); }
   }
 
   async function loadMemory(query) {
@@ -1410,9 +1404,7 @@
       }
       memoryResults.appendChild(notesCol);
       memoryResults.appendChild(lessonsCol);
-    } catch (_err) {
-      // keep UI usable
-    }
+    } catch (_err) { console.warn("ELORA UI warning:", _err); }
   }
 
   // Event wiring
@@ -1639,7 +1631,7 @@
     setStatus("Halting…", "err");
     try {
       await fetch("/api/shutdown", { method: "POST", headers: apiHeaders(true), body: "{}" });
-    } catch (_err) {}
+    } catch (_err) { console.warn("ELORA UI error:", _err); }
     setStatus("Stopped", "err");
   });
 
@@ -1674,7 +1666,7 @@
         projectPill.textContent = `${p.name} · ${p.branch}${p.dirty_count ? ` · ${p.dirty_count} dirty` : ""}`;
         projectPill.classList.remove("is-hidden");
       }
-    } catch (_e) {}
+    } catch (_e) { console.warn("ELORA UI error:", _e); }
   }
 
   async function loadDaemonPause() {
@@ -1686,7 +1678,7 @@
       daemonPaused = Boolean(d.paused);
       pauseDaemonBtn.textContent = daemonPaused ? "Resume" : "Pause";
       pauseDaemonBtn.title = daemonPaused ? "Daemon is paused — click to resume" : "Pause background daemon";
-    } catch (_e) {}
+    } catch (_e) { console.warn("ELORA UI error:", _e); }
   }
 
   async function toggleDaemonPause() {
@@ -1701,7 +1693,7 @@
       daemonPaused = Boolean(d.paused);
       if (pauseDaemonBtn) pauseDaemonBtn.textContent = daemonPaused ? "Resume" : "Pause";
       showBanner(daemonPaused ? "Daemon paused — queued goals will wait." : "Daemon resumed.", false);
-    } catch (_e) {}
+    } catch (_e) { console.warn("ELORA UI error:", _e); }
   }
 
   async function loadKeys() {
@@ -1717,7 +1709,7 @@
         b.textContent = `${k.env}: ${k.status}`;
         keysMatrix.appendChild(b);
       }
-    } catch (_e) {}
+    } catch (_e) { console.warn("ELORA UI error:", _e); }
   }
 
   async function clearCooldowns() {
@@ -1727,7 +1719,7 @@
       const d = await resp.json();
       showBanner(`Cleared ${d.cleared || 0} route cooldown(s).`, false);
       refreshStatus();
-    } catch (_e) {}
+    } catch (_e) { console.warn("ELORA UI error:", _e); }
   }
 
   async function loadApprovals() {
@@ -1791,7 +1783,7 @@
         }
         approvalsList.appendChild(row);
       }
-    } catch (_e) {}
+    } catch (_e) { console.warn("ELORA UI error:", _e); }
   }
 
   async function shipyardAct(action, name) {
@@ -1812,15 +1804,15 @@
   async function loadShipyard() {
     if (!buildsList || !extensionsList) return;
     try {
-      const resp = await fetch("/api/shipyard", { method: "GET", headers: apiHeaders(false) });
-      if (!resp.ok) return;
-      const d = await resp.json();
+      const res = await apiJson("/api/shipyard", { method: "GET", headers: apiHeaders(false) });
+      if (res.authFailed || !res.ok) return;
+      const d = res.data;
       clearEl(buildsList);
       const builds = d.builds || [];
       if (builds.length === 0) {
         const p = document.createElement("p");
         p.className = "muted-note";
-        p.textContent = "No builds in tmp/builds yet.";
+        p.textContent = "No builds generated yet.";
         buildsList.appendChild(p);
       } else {
         for (const b of builds) {
@@ -1853,7 +1845,7 @@
       if (exts.length === 0) {
         const p = document.createElement("p");
         p.className = "muted-note";
-        p.textContent = "No extension candidates in tmp/candidates yet.";
+        p.textContent = "No extension candidates staged yet.";
         extensionsList.appendChild(p);
       } else {
         for (const ex of exts) {
@@ -1881,7 +1873,7 @@
           extensionsList.appendChild(row);
         }
       }
-    } catch (_e) {}
+    } catch (_e) { console.warn("ELORA UI error:", _e); }
   }
 
   async function loadEvents(kind) {
@@ -1919,7 +1911,7 @@
         }
         eventsList.appendChild(row);
       }
-    } catch (_e) {}
+    } catch (_e) { console.warn("ELORA UI error:", _e); }
   }
 
   async function loadSchedules() {
@@ -1998,7 +1990,7 @@
         row.appendChild(acts);
         schedulesList.appendChild(row);
       }
-    } catch (_e) {}
+    } catch (_e) { console.warn("ELORA UI error:", _e); }
   }
 
   async function loadConnectors() {
@@ -2021,7 +2013,7 @@
         row.appendChild(det);
         connectorsList.appendChild(row);
       }
-    } catch (_e) {}
+    } catch (_e) { console.warn("ELORA UI error:", _e); }
   }
 
   async function loadBackups() {
@@ -2048,7 +2040,7 @@
         row.appendChild(top);
         backupsList.appendChild(row);
       }
-    } catch (_e) {}
+    } catch (_e) { console.warn("ELORA UI error:", _e); }
   }
 
   async function populateTtsVoices() {
@@ -2073,7 +2065,7 @@
         ttsRateRange.value = String(d.tts_rate);
         if (ttsRateVal) ttsRateVal.textContent = String(d.tts_rate);
       }
-    } catch (_e) {}
+    } catch (_e) { console.warn("ELORA UI error:", _e); }
   }
 
   async function testMicLevel() {
@@ -2304,6 +2296,21 @@
       if (uiaScanBtn) uiaScanBtn.disabled = false;
     }
   }
+  const coordXInput = document.getElementById("coord-x");
+  const coordYInput = document.getElementById("coord-y");
+  const coordClickBtn = document.getElementById("coord-click-btn");
+  if (coordClickBtn && coordXInput && coordYInput) {
+    coordClickBtn.addEventListener("click", () => {
+      const x = Number.parseInt(coordXInput.value, 10);
+      const y = Number.parseInt(coordYInput.value, 10);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        logAction("Enter numeric X and Y coordinates first.");
+        return;
+      }
+      runAction("desktop.click", { x, y, button: "left" });
+    });
+  }
+
   if (uiaScanBtn) uiaScanBtn.addEventListener("click", scanUiTree);
 
   // Auto-grow composer prompt input
@@ -2442,12 +2449,14 @@
       const matches = getCmdkMatches();
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        cmdkIndex = (cmdkIndex + 1) % Math.max(1, matches.length);
-        renderCmdk();
+        setCmdkActive((cmdkIndex + 1) % Math.max(1, matches.length));
+        const activeEl = cmdkList && cmdkList.children[cmdkIndex];
+        if (activeEl && typeof activeEl.scrollIntoView === "function") activeEl.scrollIntoView({ block: "nearest" });
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        cmdkIndex = (cmdkIndex - 1 + Math.max(1, matches.length)) % Math.max(1, matches.length);
-        renderCmdk();
+        setCmdkActive((cmdkIndex - 1 + Math.max(1, matches.length)) % Math.max(1, matches.length));
+        const activeEl = cmdkList && cmdkList.children[cmdkIndex];
+        if (activeEl && typeof activeEl.scrollIntoView === "function") activeEl.scrollIntoView({ block: "nearest" });
       } else if (e.key === "Enter") {
         e.preventDefault();
         const chosen = matches[cmdkIndex];

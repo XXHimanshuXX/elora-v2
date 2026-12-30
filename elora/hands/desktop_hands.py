@@ -52,18 +52,18 @@ def click(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
     )
 
 
-def type_text(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
+def type_text(args: dict[str, Any], policy: Policy, *, ui_initiated: bool = False) -> dict[str, Any]:
     return desktop.type_text(
         str(args.get("text") or ""),
         press_enter=desktop.strict_bool(args.get("enter"), False),
-        abort_on_user_input=True,
+        abort_on_user_input=not ui_initiated,
     )
 
 
-def press_key(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
+def press_key(args: dict[str, Any], policy: Policy, *, ui_initiated: bool = False) -> dict[str, Any]:
     return desktop.send_key(
         str(args.get("key") or ""),
-        abort_on_user_input=True,
+        abort_on_user_input=not ui_initiated,
     )
 
 

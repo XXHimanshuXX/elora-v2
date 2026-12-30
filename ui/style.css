@@ -15,14 +15,6 @@
   font-weight: 400 600;
   font-display: swap;
 }
-@font-face {
-  font-family: "Unbounded";
-  src: url("/fonts/unbounded.woff2") format("woff2");
-  font-style: normal;
-  font-weight: 300 700;
-  font-display: swap;
-}
-
 :root {
   color-scheme: dark;
   accent-color: #f0a84e;
@@ -63,7 +55,7 @@
 
   --font: "Manrope", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "Geist Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
-  --display: "Unbounded", "Manrope", ui-sans-serif, sans-serif;
+  --display: "Manrope", ui-sans-serif, system-ui, sans-serif;
 
   --radius-lg: 16px;
   --radius-md: 12px;
@@ -286,9 +278,11 @@ select option {
 }
 
 .topbar-view {
-  font-size: 0.88rem;
-  font-weight: 600;
-  color: var(--soft);
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -310,7 +304,7 @@ select option {
   background: var(--surface-2);
   color: var(--soft);
   font-family: var(--mono);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   font-weight: 500;
   line-height: 1.5;
   white-space: nowrap;
@@ -839,7 +833,7 @@ select option {
 }
 
 .field-label {
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   font-weight: 700;
   letter-spacing: 0.08em;
   line-height: 1.2;
@@ -1486,7 +1480,7 @@ select option {
   background: var(--inset);
   color: var(--soft);
   font-family: var(--mono);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   line-height: 1.5;
   min-height: 34px;
   overflow-wrap: anywhere;
@@ -1585,7 +1579,7 @@ select option {
 
 .chip-btn[data-key] {
   font-family: var(--mono);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   font-weight: 500;
 }
 
@@ -1719,7 +1713,7 @@ select option {
 
 .lane-tag {
   font-family: var(--mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--accent-bright);
   white-space: nowrap;
@@ -1736,7 +1730,7 @@ select option {
 
 .model-slug {
   font-family: var(--mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   line-height: 1.5;
   color: var(--text);
   overflow-wrap: anywhere;
@@ -1829,7 +1823,7 @@ select option {
 .anatomy-detail {
   margin-top: 4px;
   font-family: var(--mono);
-  font-size: 0.71rem;
+  font-size: 0.75rem;
   line-height: 1.5;
   color: var(--dim);
   overflow-wrap: anywhere;
@@ -1920,7 +1914,7 @@ select option {
   border-bottom: 1px solid var(--line);
   color: #dcd6c9;
   font-family: var(--mono);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -2088,7 +2082,7 @@ select option {
     justify-content: center;
     gap: 4px;
     padding: 7px 4px;
-    font-size: 0.74rem;
+    font-size: 0.75rem;
     text-align: center;
   }
 
@@ -2257,7 +2251,7 @@ select option {
 .model-health {
   margin-top: 6px;
   font-family: var(--mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--dim);
 }
 
@@ -2380,7 +2374,7 @@ select option {
   justify-content: space-between;
   gap: 8px;
   font-family: var(--mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--dim);
 }
 
@@ -2412,7 +2406,7 @@ select option {
 
 .project-pill {
   font-family: var(--mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--dim);
   padding: 2px 8px;
   border-radius: 999px;
@@ -2423,7 +2417,7 @@ select option {
 
 .btn-cmdk kbd {
   font-family: var(--mono);
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   padding: 1px 4px;
   margin-left: 4px;
   border: 1px solid var(--line-strong);
@@ -2641,12 +2635,7 @@ select option {
   padding-left: 12px;
 }
 
-.topbar-view {
-  margin: 0;
-  font-size: 0.92rem;
-  font-weight: 700;
-  line-height: 1.2;
-}
+
 
 .md-body a {
   color: var(--accent-bright);
@@ -2738,7 +2727,8 @@ select option {
   .btn-cmdk kbd,
   .project-pill,
   .topbar-view {
-    display: none;
+    font-size: 0.78rem;
+    max-width: 72px;
   }
   .btn-cmdk,
   .btn-pause {
@@ -2758,4 +2748,19 @@ select option {
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+.plate {
+  border-color: rgba(236, 231, 220, 0.06);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+}
+
+.coord-click-row {
+  margin-top: 8px;
+  align-items: center;
+}
+
+.coord-input {
+  max-width: 92px;
+  font-variant-numeric: tabular-nums;
 }

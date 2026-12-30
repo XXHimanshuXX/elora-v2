@@ -239,7 +239,7 @@ class DesktopOverrideAndAuditTests(unittest.TestCase):
         # Title with brackets/wildcards uses IndexOf, NOT -like.
         res = desktop.ui_tree(title_contains="[Admin]*Note's", control_type="Button", max_elements=500, ps_runner=fake_ps)
         self.assertTrue(res["ok"])
-        self.assertIn("IndexOf('[Admin]*Note''s'", captured["script"])
+        self.assertIn("FromBase64String", captured["script"])
         self.assertNotIn("-like", captured["script"])
         self.assertIn("ControlTypeProperty", captured["script"])
         self.assertIn("$maxOut = 200", captured["script"])
@@ -397,9 +397,10 @@ class DesktopOverrideAndAuditTests(unittest.TestCase):
 
     def test_ps_quote_and_url_audit_redaction(self) -> None:
         self.assertEqual(desktop._ps_quote("Don\u2019t Save 'All'"), "Don''t Save ''All''")
+        self.assertIn("FromBase64String", desktop._ps_b64_expr("Don\u2019t Save"))
         self.assertEqual(
-            desktop._redact_url_for_audit("https://example.com/api?token=secret123#frag"),
-            "https://example.com/api?<redacted>",
+            desktop._redact_url_for_audit("https://user:pass@example.com/api?token=secret123#frag"),
+            "https://<redacted>@example.com/api?<redacted>",
         )
         self.assertEqual(desktop._redact_url_for_audit("https://example.com/page"), "https://example.com/page")
 
@@ -421,8 +422,8 @@ class DesktopOverrideAndAuditTests(unittest.TestCase):
         self.assertLessEqual(len(res["name"]), 160)
         self.assertIn("SetProcessDpiAwarenessContext", captured["script"])
         self.assertIn("IsOffscreenProperty", captured["script"])
-        self.assertIn("Don''t Save", captured["script"])
-        self.assertIn("$aidNeedle = 'btnNo'", captured["script"])
+        self.assertIn("FromBase64String", captured["script"])
+        self.assertIn("$aidNeedle = (", captured["script"])
 
         self.assertEqual(desktop.invoke_element("Save", hwnd="0", ps_runner=fake_ps)["error_code"], "invalid_hwnd")
         self.assertEqual(desktop.invoke_element("Save", hwnd="abc", ps_runner=fake_ps)["error_code"], "invalid_hwnd")
@@ -471,6 +472,8 @@ class DesktopOverrideAndAuditTests(unittest.TestCase):
     def test_verify_point_owner_match_occluded_and_malformed_hwnd(self) -> None:
         u32, _ = desktop._init_win32()
         self.assertEqual(desktop.verify_point_owner(10, 10, "not-an-hwnd")["error_code"], "invalid_hwnd")
+        # Malformed HWND fails closed even when expected_pid is supplied.
+        self.assertEqual(desktop.verify_point_owner(10, 10, "not-an-hwnd", expected_pid=123)["error_code"], "invalid_hwnd")
         with mock.patch.object(u32, "WindowFromPoint", return_value=0):
             self.assertEqual(desktop.verify_point_owner(10, 10, "123")["error_code"], "no_window_at_point")
         with mock.patch.object(u32, "WindowFromPoint", return_value=999), mock.patch.object(
@@ -478,6 +481,101 @@ class DesktopOverrideAndAuditTests(unittest.TestCase):
         ):
             self.assertEqual(desktop.verify_point_owner(10, 10, "123")["error_code"], "target_occluded")
             self.assertTrue(desktop.verify_point_owner(10, 10, "777")["ok"])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_type_text_and_send_key_honor_user_override(self) -> None:
+        with mock.patch("elora.hands.desktop.check_user_override", return_value={"override": True, "reason": "recent_input"}):
+            self.assertEqual(desktop.type_text("hi", abort_on_user_input=True)["error_code"], "user_override")
+            self.assertEqual(desktop.send_key("enter", abort_on_user_input=True)["error_code"], "user_override")
+
+    def test_click_element_truncated_name_uses_prefix_not_exact(self) -> None:
+        long_tree = json.dumps(
+            {
+                "window": {"pid": 1, "process": "app", "title": "t", "hwnd": "10"},
+                "elements": [
+                    {
+                        "name": "A" * 200,
+                        "control_type": "Button",
+                        "automation_id": "btnLong",
+                        "enabled": True,
+                        "rect": {"left": 0, "top": 0, "right": 50, "bottom": 30},
+                    }
+                ],
+            }
+        )
+        seen: dict[str, object] = {}
+
+        def fake_inv(name, **kw):
+            seen["name"] = name
+            seen["exact"] = kw.get("exact")
+            return {"ok": True, "method": "uia_invoke"}
+
+        res = desktop.click_element(
+            "AAA",
+            tree_fn=lambda **_: desktop.parse_ui_tree_json(long_tree),
+            invoke_fn=fake_inv,
+            cursor_fn=lambda: {"ok": True, "x": 10, "y": 10},
+        )
+        self.assertTrue(res["ok"])
+        self.assertFalse(seen["exact"])
+        self.assertFalse(str(seen["name"]).endswith("\u2026"))
+
+    def test_http_api_action_unarmed_ui_tree_allowed_and_click_element_denied(self) -> None:
+        import urllib.error
+        import urllib.request
+        from elora.config import ServerLimits, load_lanes
+        from elora.router import RequestPolicy, Router
+        from elora.server import create_server
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            persona = root / "persona.md"
+            persona.write_text("ELORA test", encoding="utf-8")
+            policy = load_policy(Path(__file__).resolve().parent.parent / "config" / "policy.json")
+            lanes = load_lanes(Path(__file__).resolve().parent.parent / "config" / "lanes.json")
+            router = Router(lanes, policy)
+            srv, tok = create_server(
+                router=router,
+                policy=policy,
+                request_policy=RequestPolicy(frozenset(), frozenset({"chat"})),
+                persona_path=persona,
+                profile_path=None,
+                port=0,
+            )
+            import threading
+
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                base = f"http://127.0.0.1:{srv.server_port}"
+                headers = {
+                    "Content-Type": "application/json",
+                    "Origin": base,
+                    "X-Elora-Token": tok,
+                    "X-Elora-Client": "ui",
+                }
+                with mock.patch("elora.hands.desktop.ui_tree", return_value={"ok": True, "elements": [], "count": 0}):
+                    req = urllib.request.Request(
+                        f"{base}/api/action",
+                        data=json.dumps({"kind": "desktop.ui_tree", "args": {}}).encode("utf-8"),
+                        headers=headers,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                req2 = urllib.request.Request(
+                    f"{base}/api/action",
+                    data=json.dumps({"kind": "desktop.click_element", "args": {"name": "Save"}}).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req2, timeout=5)
+                self.assertEqual(ctx.exception.code, 403)
+                self.assertEqual(json.loads(ctx.exception.read().decode("utf-8"))["error_code"], "hands_disarmed")
+            finally:
+                srv.shutdown()
+                srv.server_close()
 
 
 if __name__ == "__main__":

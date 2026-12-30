@@ -171,6 +171,12 @@ def clamp_max_elements(value: Any, default: int = 60) -> int:
     return max(1, min(_MAX_ELEMENTS_CAP, parsed))
 
 
+def _ps_b64_expr(text: str) -> str:
+    """Embed any literal string safely in PowerShell 5.1 preserving exact Unicode."""
+    b64 = base64.b64encode(str(text or "").encode("utf-8")).decode("ascii")
+    return f"[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}'))"
+
+
 def _ps_quote(text: str) -> str:
     """Escape ASCII and Windows PowerShell 5.1 smart single quotes."""
     normalized = _SMART_QUOTES_RE.sub("'", str(text or ""))
@@ -178,10 +184,15 @@ def _ps_quote(text: str) -> str:
 
 
 def _redact_url_for_audit(url: str) -> str:
-    """Strip query/fragment from URLs before persisting to state/actions.jsonl."""
+    """Strip userinfo, query, and fragment from URLs before persisting to actions.jsonl."""
     base = str(url or "").split("#", 1)[0]
     if "?" in base:
-        return base.split("?", 1)[0] + "?<redacted>"
+        base = base.split("?", 1)[0] + "?<redacted>"
+    if "://" in base:
+        scheme, rest = base.split("://", 1)
+        if "@" in rest.split("/", 1)[0]:
+            rest = "<redacted>@" + rest.split("@", 1)[1]
+        base = f"{scheme}://{rest}"
     return base
 
 
@@ -338,9 +349,8 @@ def verify_point_owner(x: int, y: int, expected_hwnd: int | str | None, *, expec
         except ValueError:
             want_hwnd = 0
         if want_hwnd <= 0:
-            if expected_pid is None:
-                return {"ok": False, "error_code": "invalid_hwnd"}
-        elif actual_hwnd != want_hwnd:
+            return {"ok": False, "error_code": "invalid_hwnd"}
+        if actual_hwnd != want_hwnd:
             if expected_pid is None or actual_pid != int(expected_pid):
                 return {
                     "ok": False,
@@ -610,9 +620,9 @@ def open_url(url: str) -> dict[str, Any]:
 
 
 def _ps_title_match_expr(title_contains: str) -> str:
-    """Safe literal case-insensitive substring expression (no wildcard/smart-quote injection)."""
-    escaped = _ps_quote(title_contains.strip())
-    return f"($_.MainWindowTitle.IndexOf('{escaped}', [System.StringComparison]::OrdinalIgnoreCase) -ge 0)"
+    """Safe literal case-insensitive substring expression (exact Unicode, no breakout)."""
+    expr = _ps_b64_expr(title_contains.strip())
+    return f"($_.MainWindowTitle.IndexOf({expr}, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)"
 
 
 def focus_window(
@@ -1183,8 +1193,8 @@ $hwnd = [Elora.Win32UiaInv]::GetForegroundWindow()
 if ($hwnd -eq [IntPtr]::Zero) { (@{ ok = $false; error_code = 'no_foreground_window' } | ConvertTo-Json -Compress); exit 0 }
 """
 
-    escaped_name = _ps_quote(needle)
-    escaped_aid = _ps_quote(aid_needle)
+    escaped_name_expr = _ps_b64_expr(needle)
+    escaped_aid_expr = _ps_b64_expr(aid_needle)
     exact_flag = "$true" if exact else "$false"
     ct_cond = ""
     if canonical_ct:
@@ -1204,8 +1214,8 @@ $condOnscreen = New-Object System.Windows.Automation.PropertyCondition([System.W
 $cond = New-Object System.Windows.Automation.AndCondition($condEnabled, $condOnscreen)
 {ct_cond}
 $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-$needle = '{escaped_name}'.ToLowerInvariant()
-$aidNeedle = '{escaped_aid}'.ToLowerInvariant()
+$needle = ({escaped_name_expr}).ToLowerInvariant()
+$aidNeedle = ({escaped_aid_expr}).ToLowerInvariant()
 $exactOnly = {exact_flag}
 $aidMatch = $null
 $exactMatch = $null
@@ -1254,6 +1264,13 @@ if ($target.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern
         return {"ok": False, "error_code": "invalid_uia_payload"}
     if "name" in res:
         res["name"] = _truncate(res["name"], _MAX_FIELD_CHARS)
+    _audit(
+        "desktop.invoke_element",
+        bool(res.get("ok")),
+        name=res.get("name") or needle,
+        method=res.get("method"),
+        error_code=None if res.get("ok") else res.get("error_code"),
+    )
     return res
 
 
@@ -1336,14 +1353,17 @@ def click_element(
                 if ovr.get("override"):
                     _audit("desktop.click_element", False, name=el.get("name") or needle, error_code="user_override")
                     return {"ok": False, "error_code": "user_override", "window": win, "element": el, **ovr}
+            el_name = str(el.get("name") or needle)
+            is_truncated = el_name.endswith("\u2026") and len(el_name) >= _MAX_FIELD_CHARS
+            inv_query = el_name[:-1] if is_truncated else el_name
             inv_res = invoker(
-                el.get("name") or needle,
+                inv_query,
                 automation_id=el.get("automation_id") or None,
                 control_type=el.get("control_type") or control_type,
                 pid=target_pid,
                 hwnd=target_hwnd,
                 title_contains=title_contains,
-                exact=True,
+                exact=not is_truncated,
             )
             if inv_res.get("ok"):
                 _audit(

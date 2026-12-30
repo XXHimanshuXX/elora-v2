@@ -4,7 +4,7 @@ Local-first, zero-dependency (Python stdlib) autonomous AI orchestrator and desk
 
 ELORA routes chat and tool-calling tasks across configured free OpenAI-compatible model gateways using live ledger-based health scoring, persists memory and goal state as plain files, exposes a hardened loopback web UI (`127.0.0.1:8765`), and runs a background daemon with continuous perception, wake-word voice listening, self-healing, packaging/deploy, and a rubric judge gate.
 
-> **Status & honesty note:** ELORA is an actively built personal system (tracked in [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md)). All modules listed below are implemented and covered by **303 unit tests (`2` skipped)** plus live local checks. Free-tier upstream model reliability fluctuates, live human-spoken wake-word accuracy has not yet been proven with recorded speech, and a multi-day unattended soak run is still open.
+> **Status & honesty note:** ELORA is an actively built personal system (tracked in [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md)). All modules listed below are implemented and covered by **311 unit tests (`2` skipped)** plus live local checks. Free-tier upstream model reliability fluctuates, live human-spoken wake-word accuracy has not yet been proven with recorded speech, and a multi-day unattended soak run is still open.
 
 ---
 
@@ -93,7 +93,7 @@ elora/
   chats.py               Persistent saved chat history under memory/chats/
   hands/                 22 lazy-loaded tools in 7 groups
 ui/                      Static HTML/CSS/JS frontend + self-hosted fonts (no build step)
-tests/                   303 unittest cases (2 skipped)
+tests/                   311 unittest cases (2 skipped)
 ```
 
 ### Registered Hands (22 tools / 7 groups)
@@ -219,4 +219,4 @@ All `/api/*` endpoints require `X-Elora-Client: ui` and the per-launch `X-Elora-
 python -B -m unittest discover -s tests -v
 ```
 
-Latest verified run: **`303` tests OK (`2` skipped)** on Python 3.14 (Windows). See [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md) for the slice-by-slice progress log and completion gate.
+Latest verified run: **`311` tests OK (`2` skipped)** on Python 3.14 (Windows). See [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md) for the slice-by-slice progress log and completion gate.

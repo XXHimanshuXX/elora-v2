@@ -220,6 +220,11 @@
                 </div>
                 <img id="screen-img" class="screen-img is-hidden" alt="Live desktop capture">
               </div>
+              <div class="inline-row coord-click-row" role="group" aria-label="Click screen coordinates by keyboard">
+                <input id="coord-x" name="coord-x" type="number" class="text-input coord-input" placeholder="X…" aria-label="Screen X coordinate">
+                <input id="coord-y" name="coord-y" type="number" class="text-input coord-input" placeholder="Y…" aria-label="Screen Y coordinate">
+                <button type="button" id="coord-click-btn" class="btn-subtle">Click point</button>
+              </div>
               <div class="action-log" id="action-log" role="status" aria-live="polite">Ready — Hands are Locked. Flip the switch to Armed when you want ELORA to act on this PC.</div>
             </section>
 
@@ -347,13 +352,13 @@
                 <div class="panel-head">
                   <h2 class="panel-title">Builds &amp; deployments</h2>
                 </div>
-                <div id="builds-list" class="list-stack"><p class="muted-note">No builds in tmp/builds yet.</p></div>
+                <div id="builds-list" class="list-stack"><p class="muted-note">No builds generated yet.</p></div>
               </section>
               <section class="plate ops-panel">
                 <div class="panel-head">
                   <h2 class="panel-title">Self-extension candidates</h2>
                 </div>
-                <div id="extensions-list" class="list-stack"><p class="muted-note">No extension candidates in tmp/candidates yet.</p></div>
+                <div id="extensions-list" class="list-stack"><p class="muted-note">No extension candidates staged yet.</p></div>
               </section>
             </div>
           </div>
@@ -420,7 +425,7 @@
           </div>
         </section>
 
-        <!-- VIEW 4: MACHINE (ANATOMY, VITALS, PROCESSES, PORTS) -->
+        <!-- VIEW 6: MACHINE (ANATOMY, VITALS, PROCESSES, PORTS) -->
         <section id="view-machine" class="view" role="tabpanel" aria-labelledby="tab-machine">
           <div class="view-scroll">
             <div class="machine-grid">

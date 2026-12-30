@@ -1510,9 +1510,9 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
         elif kind == "desktop.click":
             res = desktop_hands.click(args, policy)
         elif kind == "desktop.type":
-            res = desktop_hands.type_text(args, policy)
+            res = desktop_hands.type_text(args, policy, ui_initiated=True)
         elif kind == "desktop.key":
-            res = desktop_hands.press_key(args, policy)
+            res = desktop_hands.press_key(args, policy, ui_initiated=True)
         elif kind == "desktop.click_element":
             res = desktop_hands.click_element(args, policy)
         else:
