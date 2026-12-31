@@ -1,0 +1,2 @@
+Follow D:\Coding\active\ELORA\AGENTS.md and D:\Coding\active\ELORA\README.md strictly.
+Never modify CSP_HEADER, never use innerHTML or inline styles/events, never expose secrets, restart elora.py serve after edits, and run `node --check ui/app.js` + `python -B -m unittest discover -s tests -q` before finishing.
