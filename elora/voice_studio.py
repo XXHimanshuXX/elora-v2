@@ -93,8 +93,37 @@ _DEFAULT_AUTONOMY: dict[str, Any] = {
 }
 
 _SPEAK_LOCK = threading.Lock()
+_SPEAK_STATE_LOCK = threading.Lock()
+_SPEAK_STATE: dict[str, Any] = {"speaking": False, "slug": "", "started_at": 0.0}
 _RENDER_LOCK = threading.Lock()
 _LAST_AUTO_SPEAK_TS = 0.0
+
+
+def get_speak_state() -> dict[str, Any]:
+    """Return a thread-safe snapshot of active local speech playback."""
+    with _SPEAK_STATE_LOCK:
+        return {
+            "speaking": bool(_SPEAK_STATE["speaking"]),
+            "slug": str(_SPEAK_STATE["slug"]),
+            "started_at": float(_SPEAK_STATE["started_at"]),
+        }
+
+
+def stop_speaking() -> dict[str, Any]:
+    """Interrupt active local winsound playback without blocking on _SPEAK_LOCK."""
+    if sys.platform != "win32":
+        return {"ok": False, "error_code": "windows_only"}
+    import winsound
+
+    try:
+        winsound.PlaySound(None, winsound.SND_PURGE)
+    except RuntimeError:
+        pass
+    with _SPEAK_STATE_LOCK:
+        _SPEAK_STATE["speaking"] = False
+        _SPEAK_STATE["slug"] = ""
+        _SPEAK_STATE["started_at"] = 0.0
+    return {"ok": True, "stopped": True}
 
 
 def _slugify(raw: str) -> str:
@@ -473,7 +502,7 @@ def synthesize_profile(
     }
 
 
-def play_wav(wav_path: Path) -> dict[str, Any]:
+def play_wav(wav_path: Path, *, slug: str = "") -> dict[str, Any]:
     """Play a synthesized WAV file locally on Windows speakers (stdlib winsound)."""
     p = Path(wav_path)
     if not p.is_file():
@@ -482,8 +511,21 @@ def play_wav(wav_path: Path) -> dict[str, Any]:
         return {"ok": False, "error_code": "windows_only"}
     import winsound
 
+    label = _slugify(slug) if slug else str(p.stem)[:48]
     with _SPEAK_LOCK:
-        winsound.PlaySound(str(p), winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+        started = time.time()
+        with _SPEAK_STATE_LOCK:
+            _SPEAK_STATE["speaking"] = True
+            _SPEAK_STATE["slug"] = label
+            _SPEAK_STATE["started_at"] = started
+        try:
+            winsound.PlaySound(str(p), winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+        finally:
+            with _SPEAK_STATE_LOCK:
+                if _SPEAK_STATE["started_at"] == started:
+                    _SPEAK_STATE["speaking"] = False
+                    _SPEAK_STATE["slug"] = ""
+                    _SPEAK_STATE["started_at"] = 0.0
     return {"ok": True, "played": str(p)}
 
 
@@ -501,12 +543,19 @@ def speak_with_profile(
         return res
     if play:
         wav_path = Path(res["path"])
+        active_slug = str(res.get("slug") or "")
         if play_async:
-            threading.Thread(target=play_wav, args=(wav_path,), name="elora-voice-play", daemon=True).start()
+            threading.Thread(
+                target=play_wav,
+                args=(wav_path,),
+                kwargs={"slug": active_slug},
+                name="elora-voice-play",
+                daemon=True,
+            ).start()
             res["played"] = True
             res["async"] = True
         else:
-            pl = play_wav(wav_path)
+            pl = play_wav(wav_path, slug=active_slug)
             res["played"] = bool(pl.get("ok"))
     return res
 

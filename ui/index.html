@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#05070a">
+  <meta name="theme-color" content="#121518">
   <meta name="elora-token" content="__ELORA_TOKEN__">
   <title>ELORA</title>
   <link rel="preload" as="font" href="/fonts/manrope.woff2" type="font/woff2" crossorigin>
@@ -84,6 +84,12 @@
 
             <div class="plate deck-panel">
               <div class="deck-toolbar" role="group" aria-label="Channel controls">
+                <button type="button" id="presence-mini-dial" class="presence-mini-dial is-idle" aria-label="ELORA core status" title="ELORA core">
+                  <svg class="mini-dial-svg" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+                    <circle class="mini-dial-track" cx="16" cy="16" r="12"/>
+                    <circle class="mini-dial-active" cx="16" cy="16" r="12"/>
+                  </svg>
+                </button>
                 <button type="button" id="history-toggle-btn" class="btn-quiet btn-history" title="Toggle session history" aria-expanded="false" aria-controls="history-rail">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14"/></svg>
                   <span>Sessions</span>
@@ -95,12 +101,6 @@
                     <option value="coding">coding</option>
                     <option value="reasoning">reasoning</option>
                     <option value="vision">vision</option>
-                  </select>
-                </div>
-                <div class="toolbar-field toolbar-model">
-                  <label class="field-label" for="target-select">Model</label>
-                  <select id="target-select" class="select-input">
-                    <option value="">Auto (failover)</option>
                   </select>
                 </div>
                 <label class="switch-chip" for="agent-mode" title="Allow ELORA to call registered tools (files, shell, Python, system, desktop, web, voice)">
@@ -118,71 +118,83 @@
                   <span class="switch-dot" aria-hidden="true"></span>
                   <span>Voice out</span>
                 </label>
-                <div class="toolbar-field toolbar-mic">
-                  <label class="field-label" for="mic-select">Mic</label>
-                  <select id="mic-select" class="select-input" title="Microphone used for listening">
-                    <option value="">System default</option>
-                  </select>
-                </div>
-                <button type="button" id="new-chat-btn" class="btn-quiet" title="Clear active channel">Reset</button>
+                <details class="controls-popover" id="controls-popover">
+                  <summary class="btn-quiet controls-summary">Controls</summary>
+                  <div class="controls-popover-panel">
+                    <div class="toolbar-field toolbar-model">
+                      <label class="field-label" for="target-select">Model</label>
+                      <select id="target-select" class="select-input">
+                        <option value="">Auto (failover)</option>
+                      </select>
+                    </div>
+                    <div class="toolbar-field toolbar-mic">
+                      <label class="field-label" for="mic-select">Mic</label>
+                      <select id="mic-select" class="select-input" title="Microphone used for listening">
+                        <option value="">System default</option>
+                      </select>
+                    </div>
+                    <div class="controls-popover-actions">
+                      <button type="button" id="new-chat-btn" class="btn-quiet" title="Clear active channel">Reset chat</button>
+                    </div>
+                  </div>
+                </details>
               </div>
 
               <div class="deck-body">
                 <div id="hero" class="presence-stage">
                   <div class="presence-top">
-                    <div class="presence-orb-wrap" id="presence-orb" aria-hidden="true">
-                      <svg class="presence-orb-svg" viewBox="0 0 220 220" focusable="false">
-                        <circle class="orb-ring orb-ring-outer" cx="110" cy="110" r="96"/>
+                    <button type="button" class="presence-orb-wrap is-idle" id="presence-orb" aria-label="ELORA Aperture Core">
+                      <svg class="presence-orb-svg" viewBox="0 0 220 220" aria-hidden="true" focusable="false">
+                        <circle class="orb-bezel" cx="110" cy="110" r="96"/>
+                        <g class="orb-ticks">
+                          <line x1="110" y1="14" x2="110" y2="21"/>
+                          <line x1="158" y1="26.86" x2="154.5" y2="32.92"/>
+                          <line x1="193.14" y1="62" x2="187.08" y2="65.5"/>
+                          <line x1="206" y1="110" x2="199" y2="110"/>
+                          <line x1="193.14" y1="158" x2="187.08" y2="154.5"/>
+                          <line x1="158" y1="193.14" x2="154.5" y2="187.08"/>
+                          <line x1="110" y1="206" x2="110" y2="199"/>
+                          <line x1="62" y1="193.14" x2="65.5" y2="187.08"/>
+                          <line x1="26.86" y1="158" x2="32.92" y2="154.5"/>
+                          <line x1="14" y1="110" x2="21" y2="110"/>
+                          <line x1="26.86" y1="62" x2="32.92" y2="65.5"/>
+                          <line x1="62" y1="26.86" x2="65.5" y2="32.92"/>
+                        </g>
                         <circle class="orb-ring orb-ring-mid" cx="110" cy="110" r="74"/>
                         <circle class="orb-ring orb-ring-wave" cx="110" cy="110" r="54"/>
-                        <circle class="orb-core-glow" cx="110" cy="110" r="40"/>
+                        <circle class="orb-ripple" cx="110" cy="110" r="44"/>
+                        <circle class="orb-meniscus-ring" cx="110" cy="110" r="40"/>
                         <circle class="orb-core" cx="110" cy="110" r="24"/>
                       </svg>
-                    </div>
+                    </button>
                     <div class="presence-copy">
-                      <span class="presence-kicker" id="presence-state">Standby · Autonomous runtime</span>
                       <h2 class="presence-title" translate="no">ELORA</h2>
-                      <p class="presence-sub">An autonomous virtual being living on your PC — perceives continuously, learns from every goal, operates Windows under your lock, and speaks with her own evolving voice.</p>
+                      <p class="presence-sub" id="presence-state" role="status" aria-live="polite">Checking daemon pulse.</p>
                     </div>
                   </div>
 
-                  <div class="vitals-strip" role="region" aria-label="Live vital signs">
+                  <dl class="vitals-strip" aria-label="Live vital signs">
                     <div class="vital-item">
-                      <span class="vital-label">Autonomy</span>
-                      <span class="vital-value" id="vital-autonomy">—</span>
-                      <span class="vital-note" id="vital-autonomy-note">Daemon status</span>
+                      <dt class="vital-label">Daemon</dt>
+                      <dd class="vital-value" id="vital-autonomy">—</dd>
+                      <dd class="vital-note" id="vital-autonomy-note">Waiting for pulse</dd>
                     </div>
                     <div class="vital-item">
-                      <span class="vital-label">Self-training</span>
-                      <span class="vital-value" id="vital-training">—</span>
-                      <span class="vital-note" id="vital-training-note">Consolidated lessons</span>
+                      <dt class="vital-label">Growth</dt>
+                      <dd class="vital-value" id="vital-training">—</dd>
+                      <dd class="vital-note" id="vital-training-note">Training history</dd>
                     </div>
                     <div class="vital-item">
-                      <span class="vital-label">Voice</span>
-                      <span class="vital-value" id="vital-voice">—</span>
-                      <span class="vital-note" id="vital-voice-note">Independent audio presence</span>
+                      <dt class="vital-label">Voice</dt>
+                      <dd class="vital-value" id="vital-voice">—</dd>
+                      <dd class="vital-note" id="vital-voice-note">Speech output</dd>
                     </div>
                     <div class="vital-item">
-                      <span class="vital-label">Host body</span>
-                      <span class="vital-value" id="vital-body">—</span>
-                      <span class="vital-note" id="vital-body-note">Free RAM &amp; storage</span>
+                      <dt class="vital-label">Host</dt>
+                      <dd class="vital-value" id="vital-body">—</dd>
+                      <dd class="vital-note" id="vital-body-note">Free RAM and disk</dd>
                     </div>
-                  </div>
-
-                  <div class="presence-actions" role="group" aria-label="Direct capabilities">
-                    <button type="button" class="presence-action" data-view-jump="voice">
-                      <span class="pa-title">Voice lab</span>
-                      <span class="pa-sub">dBFS meter &amp; voice synthesis</span>
-                    </button>
-                    <button type="button" class="presence-action" data-view-jump="hands">
-                      <span class="pa-title">Live senses</span>
-                      <span class="pa-sub">Screen, UI tree &amp; Armed lock</span>
-                    </button>
-                    <button type="button" class="presence-action" data-view-jump="machine">
-                      <span class="pa-title">Training &amp; memory</span>
-                      <span class="pa-sub">Goals, lessons &amp; action ledger</span>
-                    </button>
-                  </div>
+                  </dl>
                 </div>
 
                 <div id="messages" class="messages" aria-live="off"></div>
@@ -199,9 +211,9 @@
                 <button type="button" id="attachment-clear-btn" class="banner-close" aria-label="Remove attachment">&times;</button>
               </div>
 
-              <div id="route-trace" class="route-trace">
-                <span class="trace-label">Last route</span>
-                <span id="trace-text" class="trace-value">Standby — no request yet</span>
+              <div id="route-trace" class="route-trace is-idle" aria-live="polite">
+                <span id="trace-text" class="trace-value">Standby, ready for command.</span>
+                <button type="button" id="whisper-approvals-link" class="whisper-link is-hidden">View in Forge</button>
               </div>
 
               <form id="chat-form" class="composer" autocomplete="off">
@@ -345,6 +357,18 @@
               </div>
               <div id="brain-grid" class="brain-grid">
                 <p class="muted-note">Reading lanes…</p>
+              </div>
+            </div>
+
+            <div class="plate ops-panel section-gap" id="mind-evolution-panel">
+              <div class="panel-head">
+                <div class="panel-head-text">
+                  <h2 class="panel-title">Route telemetry</h2>
+                  <p class="panel-sub" id="evo-ledger-summary">Latency and success rate from the live route ledger.</p>
+                </div>
+              </div>
+              <div id="evo-ledger-chart" class="evo-chart-wrap">
+                <p class="muted-note">Waiting for ledger telemetry…</p>
               </div>
             </div>
 
@@ -599,17 +623,39 @@
                     <h3 class="control-title">Custom voice profiles</h3>
                     <p class="muted-note" id="vs-engines-note">Local SAPI + ffmpeg DSP voice shaping (zero cloud keys required).</p>
                   </div>
-                  <label class="switch-chip" for="vs-auto-toggle" title="Allow ELORA to speak independently on autonomous events">
-                    <input type="checkbox" id="vs-auto-toggle">
-                    <span class="switch-dot" aria-hidden="true"></span>
-                    <span>Speak autonomously</span>
-                  </label>
+                  <div class="head-actions">
+                    <button type="button" id="vs-stop-btn" class="btn-quiet is-hidden">Stop</button>
+                    <label class="switch-chip" for="vs-auto-toggle" title="Allow ELORA to speak independently on autonomous events">
+                      <input type="checkbox" id="vs-auto-toggle">
+                      <span class="switch-dot" aria-hidden="true"></span>
+                      <span>Speak autonomously</span>
+                    </label>
+                  </div>
                 </div>
                 <div id="vs-profiles-list" class="list-stack vs-profiles-list">
                   <p class="muted-note">Loading voice profiles…</p>
                 </div>
                 <form id="vs-create-form" class="vs-create-form" autocomplete="off">
                   <input id="vs-name-input" name="vs-name" type="text" class="text-input" placeholder="New voice name (e.g. ELORA Velvet)…" aria-label="Custom voice name" required>
+                  <div class="vs-engine-row">
+                    <div class="toolbar-field voice-field">
+                      <label class="field-label" for="vs-engine-select">Engine</label>
+                      <select id="vs-engine-select" name="vs-engine" class="select-input">
+                        <option value="sapi-dsp">sapi-dsp (Local SAPI + DSP)</option>
+                        <option value="edge-tts">edge-tts (Neural)</option>
+                      </select>
+                    </div>
+                    <div class="toolbar-field voice-field is-hidden" id="vs-edge-voice-field">
+                      <label class="field-label" for="vs-edge-voice-select">Neural voice</label>
+                      <select id="vs-edge-voice-select" name="vs-edge-voice" class="select-input">
+                        <option value="en-US-AriaNeural">en-US-AriaNeural</option>
+                        <option value="en-US-JennyNeural">en-US-JennyNeural</option>
+                        <option value="en-GB-SoniaNeural">en-GB-SoniaNeural</option>
+                        <option value="en-US-GuyNeural">en-US-GuyNeural</option>
+                        <option value="en-IN-NeerjaNeural">en-IN-NeerjaNeural</option>
+                      </select>
+                    </div>
+                  </div>
                   <div class="vs-sliders">
                     <label class="toolbar-field">
                       <span class="field-label">Pitch (<span id="vs-pitch-val">1.6</span> st)</span>
@@ -650,6 +696,20 @@
                   </div>
                 </div>
                 <div id="training-badges" class="chip-row"></div>
+                <div class="evo-charts-row" id="training-evo-charts">
+                  <div class="evo-chart-card">
+                    <h3 class="control-title">RAM headroom</h3>
+                    <div id="evo-ram-chart" class="evo-chart-wrap"><p class="muted-note">Waiting for perception log…</p></div>
+                  </div>
+                  <div class="evo-chart-card">
+                    <h3 class="control-title">Episode outcomes</h3>
+                    <div id="evo-episodes-chart" class="evo-chart-wrap"><p class="muted-note">Waiting for episode log…</p></div>
+                  </div>
+                  <div class="evo-chart-card">
+                    <h3 class="control-title">Training delta</h3>
+                    <div id="evo-training-chart" class="evo-chart-wrap"><p class="muted-note">Chart unlocks at 3+ runs.</p></div>
+                  </div>
+                </div>
                 <div class="ops-columns">
                   <div>
                     <h3 class="control-title">Detected weaknesses</h3>

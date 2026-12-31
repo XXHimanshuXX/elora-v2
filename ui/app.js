@@ -148,18 +148,30 @@
     if (!globalBanner) return;
     if (globalBannerText) globalBannerText.textContent = msg;
     else globalBanner.textContent = msg;
-    globalBanner.classList.remove("is-hidden");
+    globalBanner.classList.remove("is-hidden", "is-leaving");
     globalBanner.classList.toggle("is-err", Boolean(isErr));
+    globalBanner.classList.add("is-entering");
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        globalBanner.classList.remove("is-entering");
+      });
+    });
     clearTimeout(bannerTimer);
     bannerTimer = setTimeout(() => {
-      globalBanner.classList.add("is-hidden");
+      dismissBanner();
     }, isErr ? 8000 : 4500);
   }
-  if (globalBannerClose) {
-    globalBannerClose.addEventListener("click", () => {
-      clearTimeout(bannerTimer);
+  function dismissBanner() {
+    if (!globalBanner || globalBanner.classList.contains("is-hidden")) return;
+    clearTimeout(bannerTimer);
+    globalBanner.classList.add("is-leaving");
+    setTimeout(() => {
       globalBanner.classList.add("is-hidden");
-    });
+      globalBanner.classList.remove("is-leaving");
+    }, 150);
+  }
+  if (globalBannerClose) {
+    globalBannerClose.addEventListener("click", dismissBanner);
   }
 
   function handleAuthStatus(status) {
@@ -273,7 +285,8 @@
       syncHero();
       const msgCount = (sess.messages || []).length;
       const turnsLabel = msgCount % 2 === 0 ? `${msgCount / 2} turns` : `${msgCount} msgs`;
-      traceText.textContent = `Loaded saved chat (${turnsLabel})`;
+      lastRouteWhisper = `Loaded saved chat (${turnsLabel})`;
+      syncPresenceState();
       loadSessions();
     } catch (_err) {
       showBanner("Failed to open saved chat.", true);
@@ -401,6 +414,7 @@
     if (name === "brain") {
       renderBrain();
       loadKeys();
+      loadEvolution();
     }
     if (name === "shipyard") {
       loadShipyard();
@@ -419,12 +433,17 @@
       loadMemory();
       loadVoiceStudio();
       loadTraining();
+      loadEvolution();
     }
     if (name === "hands") loadWindows();
   }
 
+  const deckPanelEl = document.querySelector(".deck-panel");
+
   function syncHero() {
-    heroEl.classList.toggle("is-hidden", messagesEl.children.length > 0);
+    const hasMessages = messagesEl.children.length > 0;
+    if (deckPanelEl) deckPanelEl.classList.toggle("is-chatting", hasMessages);
+    if (heroEl) heroEl.classList.toggle("is-hidden", hasMessages);
   }
 
   function logAction(text) {
@@ -571,6 +590,31 @@
     return root;
   }
 
+  function createToolRowEl(tc, isOpen) {
+    const row = document.createElement("details");
+    row.className = `tool-trace-item${tc.ok ? "" : " is-fail"}`;
+    if (isOpen) row.open = true;
+    const sum = document.createElement("summary");
+    const cap = document.createElement("span");
+    cap.className = "tool-trace-cap";
+    cap.textContent = String(tc.capability || "tool");
+    const st = document.createElement("span");
+    st.className = "tool-trace-status";
+    st.textContent = `${tc.ok ? "ok" : (tc.status || "err")} ${tc.elapsed_ms ?? 0}ms`;
+    sum.appendChild(cap);
+    sum.appendChild(st);
+    const detail = document.createElement("div");
+    detail.className = "tool-trace-detail";
+    const parts = [];
+    if (tc.args) parts.push(`args: ${JSON.stringify(tc.args).slice(0, 220)}`);
+    if (tc.summary) parts.push(`out: ${String(tc.summary).slice(0, 220)}`);
+    else if (tc.error) parts.push(`err: ${String(tc.error).slice(0, 220)}`);
+    detail.textContent = parts.length ? parts.join("\n") : "No additional details.";
+    row.appendChild(sum);
+    row.appendChild(detail);
+    return row;
+  }
+
   function appendMessage(role, text, meta, toolCalls) {
     const card = document.createElement("div");
     card.className = `msg msg-${role}`;
@@ -584,16 +628,7 @@
       const list = document.createElement("div");
       list.className = "tool-trace-list";
       for (const tc of toolCalls) {
-        const row = document.createElement("div");
-        row.className = `tool-trace-item${tc.ok ? "" : " is-fail"}`;
-        const left = document.createElement("span");
-        const argsStr = tc.args ? JSON.stringify(tc.args).slice(0, 90) : "";
-        left.textContent = `${tc.capability}(${argsStr})`;
-        const right = document.createElement("span");
-        right.textContent = `${tc.ok ? "ok" : (tc.status || "err")} · ${tc.elapsed_ms ?? 0}ms`;
-        row.appendChild(left);
-        row.appendChild(right);
-        list.appendChild(row);
+        list.appendChild(createToolRowEl(tc, false));
       }
       card.appendChild(list);
     }
@@ -610,6 +645,7 @@
     if (nearBottom || role === "user") {
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }
+    return card;
   }
 
   async function refreshStatus() {
@@ -753,8 +789,12 @@
     }, 100);
 
     appendMessage("user", pendingAttachment ? `${text}\n\n[Attached: ${pendingAttachment.name}]` : text, noMemoryBox.checked ? "You · Stealth" : "You");
+    isThinking = true;
+    syncPresenceState();
     setStatus("Routing…", "warn");
     activeStreamCtrl = new AbortController();
+    let liveTurnCard = null;
+    let liveToolList = null;
 
     try {
       const useTools = Boolean(agentModeBox && agentModeBox.checked);
@@ -805,12 +845,31 @@
           } else if (ev.event === "tool" && ev.tool) {
             liveTools.push(ev.tool);
             thinkingLabel.textContent = `Ran ${ev.tool.capability} (${ev.tool.ok ? "ok" : "err"})…`;
+            triggerCoreKick();
+            if (!liveTurnCard) {
+              liveTurnCard = document.createElement("div");
+              liveTurnCard.className = "msg msg-assistant is-streaming";
+              const lm = document.createElement("span");
+              lm.className = "msg-meta";
+              lm.textContent = "Working";
+              liveTurnCard.appendChild(lm);
+              liveToolList = document.createElement("div");
+              liveToolList.className = "tool-trace-list";
+              liveTurnCard.appendChild(liveToolList);
+              messagesEl.appendChild(liveTurnCard);
+              syncHero();
+            }
+            if (liveToolList) {
+              liveToolList.appendChild(createToolRowEl(ev.tool, true));
+              messagesEl.scrollTop = messagesEl.scrollHeight;
+            }
           } else if (ev.event === "done" || ev.event === "error") {
             data = ev;
           }
         }
       }
       if (!data) {
+        if (liveTurnCard && liveTurnCard.parentNode) liveTurnCard.parentNode.removeChild(liveTurnCard);
         setStatus("Cancelled", "warn");
         return;
       }
@@ -828,26 +887,39 @@
       const chain = fb.length > 0 ? `${fb.join(" → ")} → ${prov}:${mod} (${lat})${toolSuffix}${scoreSuffix}` : `${prov}:${mod} (${lat})${toolSuffix}${scoreSuffix}`;
 
       if (data.ok) {
-        traceText.textContent = chain;
+        lastRouteWhisper = chain;
         setStatus(`${prov} · ${lat}`, fb.length > 0 ? "warn" : "ok");
-        appendMessage("assistant", data.text || "", `${prov} · ${mod} · ${lat}${toolSuffix}${scoreSuffix}`, tcalls);
+        if (liveTurnCard) {
+          liveTurnCard.classList.remove("is-streaming");
+          const lm = liveTurnCard.querySelector(".msg-meta");
+          if (lm) lm.textContent = `${prov} · ${mod} · ${lat}${toolSuffix}${scoreSuffix}`;
+          if (liveToolList) {
+            for (const dEl of Array.from(liveToolList.querySelectorAll("details"))) dEl.open = false;
+          }
+          liveTurnCard.appendChild(renderMarkdownSafe(data.text || ""));
+          messagesEl.scrollTop = messagesEl.scrollHeight;
+        } else {
+          appendMessage("assistant", data.text || "", `${prov} · ${mod} · ${lat}${toolSuffix}${scoreSuffix}`, tcalls);
+        }
         if (voiceReplyBox && voiceReplyBox.checked && data.text) speakText(data.text);
         if (!noMemoryBox.checked) loadSessions();
         refreshStatus();
       } else {
+        if (liveTurnCard && liveTurnCard.parentNode) liveTurnCard.parentNode.removeChild(liveTurnCard);
         const err = data.error_code || data.outcome || "error";
-        traceText.textContent = `${chain} · ${err}`;
+        lastRouteWhisper = `${chain} · ${err}`;
         setStatus(err, "err");
         appendMessage("system", data.text || `Request failed: ${err}. Try another lane or pin a different model in Brain, then send again.`, chain, tcalls);
         refreshStatus();
       }
     } catch (err) {
+      if (liveTurnCard && liveTurnCard.parentNode) liveTurnCard.parentNode.removeChild(liveTurnCard);
       if (err && err.name === "AbortError") {
-        traceText.textContent = "Cancelled by user";
+        lastRouteWhisper = "Cancelled by user";
         setStatus("Cancelled", "warn");
         appendMessage("system", "Generation cancelled.", "");
       } else {
-        traceText.textContent = "Network error communicating with server";
+        lastRouteWhisper = "Network error communicating with server";
         setStatus("Error", "err");
         appendMessage("system", "Network error communicating with the ELORA server. Check that it is still running, then try again.", "");
       }
@@ -856,6 +928,8 @@
       clearInterval(routeTimer);
       routeTimer = null;
       busy = false;
+      isThinking = false;
+      syncPresenceState();
       thinkingEl.classList.add("is-hidden");
       if (!stopped) {
         sendBtn.disabled = false;
@@ -869,6 +943,8 @@
   function speakText(text) {
     const clean = String(text || "").slice(0, 2000);
     if (!clean.trim()) return;
+    isSpeakingLocal = true;
+    syncPresenceState();
     authFetch("/api/voice/speak", {
       method: "POST",
       headers: apiHeaders(true),
@@ -878,7 +954,11 @@
       .then((data) => {
         if (!data.ok) showBanner(`Voice failed: ${data.error || data.error_code || "tts"}`, true);
       })
-      .catch((e) => console.warn("ELORA UI:", e));
+      .catch((e) => console.warn("ELORA UI:", e))
+      .finally(() => {
+        isSpeakingLocal = false;
+        syncPresenceState();
+      });
   }
 
   async function loadVoiceStatus() {
@@ -919,6 +999,8 @@
     if (!listenBtn || busy || stopped) return;
     listenBtn.disabled = true;
     listenBtn.classList.add("is-listening");
+    isListeningLocal = true;
+    syncPresenceState();
     showBanner("Listening… speak now.", false);
     try {
       const resp = await authFetch("/api/voice/listen", {
@@ -942,6 +1024,8 @@
     } finally {
       listenBtn.classList.remove("is-listening");
       listenBtn.disabled = false;
+      isListeningLocal = false;
+      syncPresenceState();
     }
   }
 
@@ -1498,7 +1582,8 @@
     sessionId = "";
     clearEl(messagesEl);
     syncHero();
-    traceText.textContent = "Standby — new chat";
+    lastRouteWhisper = "Standby, new chat.";
+    syncPresenceState();
     refreshStatus();
     loadSessions();
   }
@@ -2528,9 +2613,13 @@
     }
   });
 
-  // Presence Stage: live vital signs & organic vocal core state
+  // Presence Stage: single-winner state machine, Aperture Core, adaptive /api/pulse
   const presenceOrb = document.getElementById("presence-orb");
+  const presenceMiniDial = document.getElementById("presence-mini-dial");
   const presenceStateEl = document.getElementById("presence-state");
+  const routeTraceEl = document.getElementById("route-trace");
+  const whisperApprovalsLink = document.getElementById("whisper-approvals-link");
+  const controlsPopover = document.getElementById("controls-popover");
   const vitalAutonomy = document.getElementById("vital-autonomy");
   const vitalAutonomyNote = document.getElementById("vital-autonomy-note");
   const vitalTraining = document.getElementById("vital-training");
@@ -2540,71 +2629,371 @@
   const vitalBody = document.getElementById("vital-body");
   const vitalBodyNote = document.getElementById("vital-body-note");
 
-  function setPresenceMood(mood, label) {
-    if (presenceOrb) {
-      presenceOrb.classList.remove("is-thinking", "is-listening", "is-armed", "is-offline");
-      if (mood && mood !== "idle") presenceOrb.classList.add(`is-${mood}`);
+  const PRESENCE_STATES = ["offline", "armed", "listening", "speaking", "thinking", "training", "alert", "idle"];
+  let lastPulse = null;
+  let pulseOk = false;
+  let pulseFailCount = 0;
+  let pulseTimer = null;
+  let lastDaemonCycles = null;
+  const lastVitalText = new Map();
+  let isThinking = false;
+  let isListeningLocal = false;
+  let isSpeakingLocal = false;
+  let coreHovered = false;
+  let coreFocused = false;
+  let lastRouteWhisper = "";
+  let currentWhisperText = "";
+  let whisperSwapTimer = null;
+  let coreKickTimer = null;
+
+  function setVitalText(el, nextText) {
+    if (!el) return;
+    const val = String(nextText);
+    const prev = lastVitalText.get(el);
+    if (prev !== undefined && prev !== val) {
+      el.classList.remove("is-ticking");
+      void el.offsetWidth;
+      el.classList.add("is-ticking");
+      setTimeout(() => el.classList.remove("is-ticking"), 320);
     }
+    el.textContent = val;
+    lastVitalText.set(el, val);
+  }
+
+  function pingStatusDot() {
+    if (!coreDot) return;
+    coreDot.classList.remove("is-pinging");
+    void coreDot.offsetWidth;
+    coreDot.classList.add("is-pinging");
+    setTimeout(() => coreDot.classList.remove("is-pinging"), 660);
+  }
+
+  function triggerCoreKick() {
+    const targets = [presenceOrb, presenceMiniDial].filter(Boolean);
+    if (!targets.length) return;
+    clearTimeout(coreKickTimer);
+    for (const el of targets) {
+      el.classList.remove("is-kicking");
+      void el.offsetWidth;
+      el.classList.add("is-kicking");
+      const clearOne = () => el.classList.remove("is-kicking");
+      el.addEventListener("animationend", clearOne, { once: true });
+    }
+    coreKickTimer = setTimeout(() => {
+      for (const el of targets) el.classList.remove("is-kicking");
+    }, 300);
+  }
+
+  function computePresenceState() {
+    const dm = (lastPulse && lastPulse.daemon) || {};
+    const wk = (lastPulse && lastPulse.wake) || {};
+    const tr = (lastPulse && lastPulse.training) || {};
+    const vc = (lastPulse && lastPulse.voice) || {};
+    const findings = Array.isArray(dm.findings) ? dm.findings : [];
+    const daemonDead = lastPulse !== null && !dm.alive;
+
+    if (!pulseOk && pulseFailCount > 0) return "offline";
+    if (daemonDead && !isThinking && !isListeningLocal && !isSpeakingLocal && !(armHands && armHands.checked)) return "offline";
+    if (armHands && armHands.checked) return "armed";
+    if (isListeningLocal) return "listening";
+    if (isSpeakingLocal || vc.speaking) return "speaking";
+    if (isThinking) return "thinking";
+    if (tr.running) return "training";
+    if (findings.length > 0) return "alert";
+    return "idle";
+  }
+
+  function buildStatusSentence(state) {
+    const dm = (lastPulse && lastPulse.daemon) || {};
+    const vc = (lastPulse && lastPulse.voice) || {};
+    const findings = Array.isArray(dm.findings) ? dm.findings : [];
+    const approvals = lastPulse ? Number(lastPulse.approvals_pending || 0) : 0;
+    switch (state) {
+      case "offline":
+        return lastPulse && !dm.alive
+          ? "Daemon is offline. Start it to resume autonomous cycles."
+          : "Waiting to reconnect to the local ELORA server.";
+      case "armed":
+        return "Hands are armed. Actions in Senses will control Windows directly.";
+      case "listening":
+        return "Listening on the microphone now.";
+      case "speaking":
+        return vc.active_name ? `Speaking with ${vc.active_name}. Click the core to stop.` : "Speaking aloud. Click the core to stop.";
+      case "thinking":
+        return "Thinking through your request.";
+      case "training":
+        return "Running a self-training cycle in the background.";
+      case "alert":
+        return String(findings[0] || "Attention needed on the host.");
+      default:
+        if (approvals > 0) return `Standing by. ${approvals} approval${approvals === 1 ? "" : "s"} waiting in Forge.`;
+        if (dm.paused) return "Daemon is paused. Standing by for your command.";
+        return "Standing by and watching host vitals.";
+    }
+  }
+
+  function buildWhisperLine(state) {
+    if ((coreHovered || coreFocused) && lastPulse) {
+      if (lastPulse.last_reflection) return `Reflection: ${String(lastPulse.last_reflection)}`;
+      if (lastPulse.last_event) {
+        const ev = lastPulse.last_event;
+        const txt = typeof ev === "string" ? ev : (ev.summary || ev.title || ev.message || ev.kind || "");
+        if (txt) return `Latest event: ${String(txt)}`;
+      }
+    }
+    const dm = (lastPulse && lastPulse.daemon) || {};
+    const findings = Array.isArray(dm.findings) ? dm.findings : [];
+    const approvals = lastPulse ? Number(lastPulse.approvals_pending || 0) : 0;
+    if (state === "offline") return "Daemon link offline";
+    if (state === "armed") return "Desktop lock is armed";
+    if (state === "listening") return "Capturing microphone input";
+    if (state === "speaking") return "Audio playback active";
+    if (state === "thinking") return lastRouteWhisper ? lastRouteWhisper : "Routing active command";
+    if (state === "training") return "Background A/B training active";
+    if (state === "alert" && findings[0]) return String(findings[0]);
+    if (approvals > 0) return `${approvals} approval${approvals === 1 ? "" : "s"} pending review in Forge`;
+    if (lastRouteWhisper) return lastRouteWhisper;
+    return "Standby, ready for command.";
+  }
+
+  function setWhisperText(next) {
+    if (!traceText) return;
+    const val = String(next);
+    if (currentWhisperText === val) return;
+    currentWhisperText = val;
+    clearTimeout(whisperSwapTimer);
+    traceText.classList.add("is-swapping");
+    whisperSwapTimer = setTimeout(() => {
+      traceText.textContent = val;
+      traceText.classList.remove("is-swapping");
+    }, 90);
+  }
+
+  function syncPresenceState() {
+    const state = computePresenceState();
+    const targets = [presenceOrb, presenceMiniDial, routeTraceEl].filter(Boolean);
+    for (const el of targets) {
+      for (const s of PRESENCE_STATES) el.classList.remove(`is-${s}`);
+      el.classList.add(`is-${state}`);
+    }
+    if (presenceStateEl) {
+      presenceStateEl.textContent = buildStatusSentence(state);
+    }
+    setWhisperText(buildWhisperLine(state));
+    if (whisperApprovalsLink) {
+      const approvals = lastPulse ? Number(lastPulse.approvals_pending || 0) : 0;
+      whisperApprovalsLink.classList.toggle("is-hidden", approvals <= 0);
+    }
+    const vsStopBtnEl = document.getElementById("vs-stop-btn");
+    if (vsStopBtnEl) {
+      const speaking = isSpeakingLocal || Boolean(lastPulse && lastPulse.voice && lastPulse.voice.speaking);
+      vsStopBtnEl.classList.toggle("is-hidden", !speaking);
+    }
+    if (presenceOrb) {
+      presenceOrb.setAttribute("aria-label", `ELORA core: ${state}`);
+    }
+  }
+
+  function setPresenceMood(mood, label) {
+    if (mood === "armed" && armHands) {
+      syncPresenceState();
+      return;
+    }
+    syncPresenceState();
     if (presenceStateEl && label) presenceStateEl.textContent = label;
   }
 
-  async function refreshVitals() {
-    if (!vitalAutonomy && !vitalTraining && !vitalVoice && !vitalBody) return;
+  async function stopVoicePlayback() {
     try {
-      const opsRes = await apiJson("/api/ops", { method: "GET", headers: apiHeaders(false) });
-      if (opsRes.ok) {
-        const d = opsRes.data;
-        const dm = d.daemon || {};
-        const wk = d.wake || {};
-        if (vitalAutonomy) vitalAutonomy.textContent = dm.alive ? `PID ${dm.pid}` : "Offline";
-        if (vitalAutonomyNote) vitalAutonomyNote.textContent = dm.alive ? `${fmtNum.format(dm.cycles || 0)} cycles · ${dm.age_s ?? "?"}s ago` : "Start daemon to run autonomously";
-        const lessonsN = Object.keys(d.lessons || {}).length;
-        const goalsN = (d.goals || []).length;
-        if (vitalTraining) vitalTraining.textContent = `${lessonsN} lesson${lessonsN === 1 ? "" : "s"}`;
-        if (vitalTrainingNote) vitalTrainingNote.textContent = `${goalsN} recent goal${goalsN === 1 ? "" : "s"} logged`;
-        if (vitalVoice) vitalVoice.textContent = wk.alive ? "Listening" : "Ready";
-        if (vitalVoiceNote) vitalVoiceNote.textContent = wk.alive ? `Wake · ${(wk.state || {}).device || "default"}` : "One-shot & SAPI voice lab";
-      }
-    } catch (_e) { console.warn("ELORA vitals ops:", _e); }
-    try {
-      const obsRes = await apiJson("/api/observatory", { method: "GET", headers: apiHeaders(false) });
-      if (obsRes.ok) {
-        const o = obsRes.data;
-        if (vitalBody && o.ram && typeof o.ram.free_mb === "number") {
-          vitalBody.textContent = `${fmtNum.format(Math.round(o.ram.free_mb))} MB`;
-        }
-        if (vitalBodyNote && o.disks) {
-          const c = o.disks["C:"] && typeof o.disks["C:"].free_gb === "number" ? `C: ${o.disks["C:"].free_gb} GB` : "";
-          const dd = o.disks["D:"] && typeof o.disks["D:"].free_gb === "number" ? `D: ${o.disks["D:"].free_gb} GB` : "";
-          vitalBodyNote.textContent = [c, dd].filter(Boolean).join(" · ") || "Host memory";
-        }
-      }
-    } catch (_e) { console.warn("ELORA vitals obs:", _e); }
+      const res = await apiJson("/api/voice/studio/stop", { method: "POST", headers: apiHeaders(true), body: "{}" });
+      if (res.authFailed) return;
+      isSpeakingLocal = false;
+      if (lastPulse && lastPulse.voice) lastPulse.voice.speaking = false;
+      syncPresenceState();
+      if (res.ok) showBanner("Speech stopped.", false);
+    } catch (_e) {
+      showBanner("Could not stop speech playback.", true);
+    }
   }
 
-  for (const btn of Array.from(document.querySelectorAll('[data-view-jump="voice"]'))) {
-    btn.addEventListener("click", () => {
-      switchView("machine");
-      setTimeout(() => {
-        const panel = document.getElementById("voice-console-panel");
-        if (panel && typeof panel.scrollIntoView === "function") panel.scrollIntoView({ behavior: "smooth", block: "center" });
-      }, 120);
+  function handleCoreClick() {
+    const state = computePresenceState();
+    if (state === "speaking") {
+      stopVoicePlayback();
+      return;
+    }
+    if ((state === "idle" || state === "alert" || state === "training") && listenBtn && !listenBtn.disabled) {
+      listenOnce();
+      return;
+    }
+    if (input) input.focus();
+  }
+
+  for (const coreEl of [presenceOrb, presenceMiniDial].filter(Boolean)) {
+    coreEl.addEventListener("click", handleCoreClick);
+    coreEl.addEventListener("mouseenter", () => { coreHovered = true; syncPresenceState(); });
+    coreEl.addEventListener("mouseleave", () => { coreHovered = false; syncPresenceState(); });
+    coreEl.addEventListener("focus", () => { coreFocused = true; syncPresenceState(); });
+    coreEl.addEventListener("blur", () => { coreFocused = false; syncPresenceState(); });
+  }
+
+  if (whisperApprovalsLink) {
+    whisperApprovalsLink.addEventListener("click", () => switchView("shipyard"));
+  }
+
+  // Close Controls popover on Escape or outside click
+  if (controlsPopover) {
+    document.addEventListener("click", (e) => {
+      if (controlsPopover.open && !controlsPopover.contains(e.target)) {
+        controlsPopover.open = false;
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && controlsPopover.open) {
+        controlsPopover.open = false;
+      }
     });
   }
 
+  function schedulePulse(delayOverride) {
+    clearTimeout(pulseTimer);
+    pulseTimer = null;
+    if (document.hidden || stopped) return;
+    let delay = 12000;
+    if (typeof delayOverride === "number") {
+      delay = delayOverride;
+    } else if (pulseFailCount > 0) {
+      delay = Math.min(60000, 4000 * Math.pow(2, pulseFailCount - 1));
+    } else {
+      const state = computePresenceState();
+      const dm = (lastPulse && lastPulse.daemon) || {};
+      const qRunning = dm.queue && Number(dm.queue.running || 0) > 0;
+      const isActive = state === "speaking" || state === "thinking" || state === "training" || state === "listening" || qRunning;
+      delay = isActive ? 4000 : 12000;
+    }
+    pulseTimer = setTimeout(() => refreshVitals(), delay);
+  }
+
+  function applyPulseToLedger(d) {
+    const dm = d.daemon || {};
+    const tr = d.training || {};
+    const wk = d.wake || {};
+    const vc = d.voice || {};
+    const env = dm.env || {};
+
+    if (typeof dm.cycles === "number") {
+      if (lastDaemonCycles !== null && dm.cycles > lastDaemonCycles) pingStatusDot();
+      lastDaemonCycles = dm.cycles;
+    }
+
+    setVitalText(vitalAutonomy, dm.alive ? `PID ${dm.pid}` : "Offline");
+    if (vitalAutonomyNote) {
+      vitalAutonomyNote.textContent = dm.alive
+        ? `${fmtNum.format(dm.cycles || 0)} cycles, ${dm.age_s ?? "?"}s ago`
+        : "Start daemon to run autonomously";
+    }
+
+    const runs = Number(tr.runs || 0);
+    const promoted = Number(tr.promoted_runs || 0);
+    const latest = tr.latest || null;
+    if (tr.running) {
+      setVitalText(vitalTraining, "Training");
+      if (vitalTrainingNote) vitalTrainingNote.textContent = "A/B cycle running";
+    } else if (latest && typeof latest.baseline_rate === "number" && typeof latest.treatment_rate === "number") {
+      const bPct = Math.round(latest.baseline_rate * 100);
+      const tPct = Math.round(latest.treatment_rate * 100);
+      const deltaPct = Math.round((typeof latest.delta === "number" ? latest.delta : latest.treatment_rate - latest.baseline_rate) * 100);
+      setVitalText(vitalTraining, `${bPct}% → ${tPct}%`);
+      if (vitalTrainingNote) {
+        vitalTrainingNote.textContent = `${deltaPct >= 0 ? "+" : ""}${deltaPct}%, ${promoted} of ${runs} promoted`;
+      }
+    } else {
+      setVitalText(vitalTraining, runs > 0 ? `${runs} run${runs === 1 ? "" : "s"}` : "0 runs");
+      if (vitalTrainingNote) vitalTrainingNote.textContent = "Waiting for first training cycle";
+    }
+
+    setVitalText(vitalVoice, vc.speaking ? "Speaking" : (vc.active_name || "Default"));
+    if (vitalVoiceNote) {
+      const engLabel = vc.engine || "sapi-dsp";
+      const wakePart = wk.listening ? ", wake on" : "";
+      vitalVoiceNote.textContent = `${engLabel}, auto ${vc.auto_enabled ? "on" : "off"}${wakePart}`;
+    }
+
+    if (typeof env.ram_free_mb === "number") {
+      setVitalText(vitalBody, `${fmtNum.format(Math.round(env.ram_free_mb))} MB free`);
+      if (vitalBodyNote) {
+        const total = typeof env.ram_total_mb === "number" && env.ram_total_mb > 0 ? `of ${fmtNum.format(Math.round(env.ram_total_mb))} MB` : "";
+        const cFree = typeof env.c_free_gb === "number" ? `C: ${env.c_free_gb} GB` : "";
+        vitalBodyNote.textContent = [total, cFree].filter(Boolean).join(", ") || "Host memory";
+      }
+    } else {
+      setVitalText(vitalBody, "—");
+      if (vitalBodyNote) vitalBodyNote.textContent = "Host memory unavailable";
+    }
+  }
+
+  async function refreshVitals() {
+    if (document.hidden || stopped) return;
+    try {
+      const res = await apiJson("/api/pulse", { method: "GET", headers: apiHeaders(false) });
+      if (res.authFailed) {
+        pulseOk = false;
+        pulseFailCount += 1;
+        syncPresenceState();
+        return;
+      }
+      if (!res.ok) {
+        pulseOk = false;
+        pulseFailCount += 1;
+        syncPresenceState();
+        schedulePulse();
+        return;
+      }
+      const prevPromoted = lastPulse && lastPulse.training ? Number(lastPulse.training.promoted_runs || 0) : null;
+      lastPulse = res.data;
+      pulseOk = true;
+      pulseFailCount = 0;
+      if (prevPromoted !== null && res.data.training && Number(res.data.training.promoted_runs || 0) > prevPromoted && presenceOrb) {
+        presenceOrb.classList.add("is-promoted");
+        setTimeout(() => presenceOrb.classList.remove("is-promoted"), 320);
+      }
+      applyPulseToLedger(res.data);
+      syncPresenceState();
+    } catch (_e) {
+      pulseOk = false;
+      pulseFailCount += 1;
+      syncPresenceState();
+    }
+    schedulePulse();
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    document.body.classList.toggle("is-page-hidden", document.hidden);
+    if (document.hidden) {
+      clearTimeout(pulseTimer);
+      pulseTimer = null;
+    } else {
+      refreshVitals();
+    }
+  });
+  document.body.classList.toggle("is-page-hidden", document.hidden);
+
   if (armHands) {
     armHands.addEventListener("change", () => {
-      if (armHands.checked) setPresenceMood("armed", "Armed · Controlling Windows");
-      else setPresenceMood("idle", "Standby · Autonomous runtime");
+      syncPresenceState();
     });
   }
 
   // Voice Studio & Autonomous Self-Training Lab
   const vsEnginesNote = document.getElementById("vs-engines-note");
   const vsAutoToggle = document.getElementById("vs-auto-toggle");
+  const vsStopBtn = document.getElementById("vs-stop-btn");
   const vsProfilesList = document.getElementById("vs-profiles-list");
   const vsCreateForm = document.getElementById("vs-create-form");
   const vsNameInput = document.getElementById("vs-name-input");
+  const vsEngineSelect = document.getElementById("vs-engine-select");
+  const vsEdgeVoiceField = document.getElementById("vs-edge-voice-field");
+  const vsEdgeVoiceSelect = document.getElementById("vs-edge-voice-select");
   const vsPitchRange = document.getElementById("vs-pitch-range");
   const vsPitchVal = document.getElementById("vs-pitch-val");
   const vsWarmthRange = document.getElementById("vs-warmth-range");
@@ -2613,6 +3002,18 @@
   const vsPresenceVal = document.getElementById("vs-presence-val");
   const vsRateRange = document.getElementById("vs-rate-range");
   const vsRateVal = document.getElementById("vs-rate-val");
+
+  function syncVsEngineFields() {
+    if (!vsEngineSelect || !vsEdgeVoiceField) return;
+    vsEdgeVoiceField.classList.toggle("is-hidden", vsEngineSelect.value !== "edge-tts");
+  }
+  if (vsEngineSelect) {
+    vsEngineSelect.addEventListener("change", syncVsEngineFields);
+    syncVsEngineFields();
+  }
+  if (vsStopBtn) {
+    vsStopBtn.addEventListener("click", stopVoicePlayback);
+  }
 
   const trainingSummary = document.getElementById("training-summary");
   const trainingAutoToggle = document.getElementById("training-auto-toggle");
@@ -2649,6 +3050,17 @@
         ].filter(Boolean).join(" + ") || "No local engine";
         vsEnginesNote.textContent = `Active synthesis stack: ${activeEng}`;
       }
+      if (vsEngineSelect) {
+        const edgeOpt = Array.from(vsEngineSelect.options).find((o) => o.value === "edge-tts");
+        if (edgeOpt) {
+          edgeOpt.disabled = !eng.edge_tts;
+          edgeOpt.textContent = eng.edge_tts ? "edge-tts (Neural)" : "edge-tts (not installed)";
+        }
+        if (!eng.edge_tts && vsEngineSelect.value === "edge-tts") {
+          vsEngineSelect.value = "sapi-dsp";
+        }
+        syncVsEngineFields();
+      }
       if (vsAutoToggle) vsAutoToggle.checked = Boolean((d.autonomy || {}).enabled);
       clearEl(vsProfilesList);
       for (const p of d.profiles || []) {
@@ -2659,7 +3071,12 @@
         meta.className = "vs-profile-meta";
         const nm = document.createElement("div");
         nm.className = "vs-profile-name";
-        nm.textContent = `${p.name}${isActive ? " · active" : ""}`;
+        nm.textContent = `${p.name}${isActive ? " (active)" : ""}`;
+        const engBadge = document.createElement("span");
+        engBadge.className = "vs-engine-badge";
+        const engName = p.engine || "sapi-dsp";
+        engBadge.textContent = engName === "edge-tts" && p.edge_voice ? `edge-tts · ${p.edge_voice}` : engName;
+        nm.appendChild(engBadge);
         const spec = document.createElement("div");
         spec.className = "vs-profile-spec";
         spec.textContent = `pitch ${p.pitch_semitones >= 0 ? "+" : ""}${p.pitch_semitones} st · warmth ${p.warmth_db} dB · presence ${p.presence_db} dB · rate ${p.rate}`;
@@ -2673,6 +3090,8 @@
         testBtn.textContent = "Speak";
         testBtn.addEventListener("click", async () => {
           testBtn.disabled = true;
+          isSpeakingLocal = true;
+          syncPresenceState();
           try {
             const rr = await apiJson("/api/voice/studio/render", {
               method: "POST",
@@ -2683,6 +3102,8 @@
             showBanner(rr.ok ? `Spoke via ${p.name}${rr.data.dsp_applied ? " (ffmpeg DSP)" : ""}.` : `Voice render failed: ${rr.data.error_code || rr.status}`, !rr.ok);
           } finally {
             testBtn.disabled = false;
+            isSpeakingLocal = false;
+            syncPresenceState();
           }
         });
         acts.appendChild(testBtn);
@@ -2768,18 +3189,24 @@
       const name = vsNameInput.value.trim();
       if (!name) return;
       try {
+        const selectedEngine = vsEngineSelect ? vsEngineSelect.value : "sapi-dsp";
+        const bodyObj = {
+          name,
+          engine: selectedEngine,
+          base_voice: ttsVoiceSelect ? ttsVoiceSelect.value : "Microsoft Zira Desktop - English (United States)",
+          pitch_semitones: vsPitchRange ? Number(vsPitchRange.value) : 0,
+          warmth_db: vsWarmthRange ? Number(vsWarmthRange.value) : 0,
+          presence_db: vsPresenceRange ? Number(vsPresenceRange.value) : 0,
+          rate: vsRateRange ? Number(vsRateRange.value) : 0,
+          activate: true,
+        };
+        if (selectedEngine === "edge-tts" && vsEdgeVoiceSelect) {
+          bodyObj.edge_voice = vsEdgeVoiceSelect.value;
+        }
         const res = await apiJson("/api/voice/studio/save", {
           method: "POST",
           headers: apiHeaders(true),
-          body: JSON.stringify({
-            name,
-            base_voice: ttsVoiceSelect ? ttsVoiceSelect.value : "Microsoft Zira Desktop - English (United States)",
-            pitch_semitones: vsPitchRange ? Number(vsPitchRange.value) : 0,
-            warmth_db: vsWarmthRange ? Number(vsWarmthRange.value) : 0,
-            presence_db: vsPresenceRange ? Number(vsPresenceRange.value) : 0,
-            rate: vsRateRange ? Number(vsRateRange.value) : 0,
-            activate: true,
-          }),
+          body: JSON.stringify(bodyObj),
         });
         if (res.authFailed) return;
         if (res.ok) {
@@ -2840,6 +3267,7 @@
           showBanner(`Training done: baseline ${Math.round((latest.baseline_rate || 0) * 100)}% → treatment ${Math.round((latest.treatment_rate || 0) * 100)}% (${latest.promoted ? "promoted" : "not promoted"}).`, !latest.promoted);
         }
         refreshVitals();
+        loadEvolution();
       }
       scheduleTrainingPoll(isRunning);
       if (trainingBadges) {
@@ -2963,6 +3391,202 @@
     });
   }
 
+  // Real multi-point SVG evolution charts (System & Mind only, strict createElementNS)
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const evoRamChart = document.getElementById("evo-ram-chart");
+  const evoEpisodesChart = document.getElementById("evo-episodes-chart");
+  const evoTrainingChart = document.getElementById("evo-training-chart");
+  const evoLedgerChart = document.getElementById("evo-ledger-chart");
+  const evoLedgerSummary = document.getElementById("evo-ledger-summary");
+
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    }
+    return el;
+  }
+
+  function renderMetaRow(parent, leftText, rightText) {
+    const meta = document.createElement("div");
+    meta.className = "evo-meta-row";
+    const l = document.createElement("span");
+    l.textContent = leftText;
+    const r = document.createElement("span");
+    r.textContent = rightText;
+    meta.appendChild(l);
+    meta.appendChild(r);
+    parent.appendChild(meta);
+  }
+
+  function renderRamChart(perc) {
+    if (!evoRamChart) return;
+    clearEl(evoRamChart);
+    const pts = (perc && Array.isArray(perc.ram_series)) ? perc.ram_series : [];
+    if (pts.length < 2) {
+      const p = document.createElement("p");
+      p.className = "muted-note";
+      p.textContent = pts.length === 1 ? `Latest: ${Math.round(pts[0].ram_free_mb)} MB free` : "No perception samples yet.";
+      evoRamChart.appendChild(p);
+      return;
+    }
+    const vals = pts.map((p) => Number(p.ram_free_mb || 0));
+    const minV = Math.min(...vals);
+    const maxV = Math.max(...vals);
+    const span = Math.max(10, maxV - minV);
+    const W = 240;
+    const H = 80;
+    const padY = 6;
+    const svg = svgEl("svg", { class: "evo-chart-svg", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "RAM headroom curve" });
+    svg.appendChild(svgEl("line", { class: "evo-grid-line", x1: 0, y1: H - padY, x2: W, y2: H - padY }));
+    svg.appendChild(svgEl("line", { class: "evo-grid-line", x1: 0, y1: padY, x2: W, y2: padY }));
+    const coords = vals.map((v, i) => {
+      const x = (i / (vals.length - 1)) * W;
+      const y = padY + (1 - (v - minV) / span) * (H - padY * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    const areaD = `M0,${H - padY} L${coords.join(" L")} L${W},${H - padY} Z`;
+    svg.appendChild(svgEl("path", { class: "evo-area-accent", d: areaD }));
+    svg.appendChild(svgEl("polyline", { class: "evo-line-accent", points: coords.join(" ") }));
+    evoRamChart.appendChild(svg);
+    renderMetaRow(evoRamChart, `min ${Math.round(minV)} MB`, `max ${Math.round(maxV)} MB (${pts.length} pts)`);
+  }
+
+  function renderEpisodesChart(ep) {
+    if (!evoEpisodesChart) return;
+    clearEl(evoEpisodesChart);
+    const buckets = (ep && Array.isArray(ep.buckets)) ? ep.buckets : [];
+    const totals = (ep && ep.totals) || { total: 0, done: 0, failed: 0 };
+    if (!buckets.length) {
+      const p = document.createElement("p");
+      p.className = "muted-note";
+      p.textContent = "No episode buckets logged yet.";
+      evoEpisodesChart.appendChild(p);
+      return;
+    }
+    const maxTot = Math.max(1, ...buckets.map((b) => Number(b.done || 0) + Number(b.failed || 0)));
+    const W = 240;
+    const H = 80;
+    const padY = 6;
+    const svg = svgEl("svg", { class: "evo-chart-svg", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Episode outcomes over time" });
+    svg.appendChild(svgEl("line", { class: "evo-grid-line", x1: 0, y1: H - padY, x2: W, y2: H - padY }));
+    const step = W / buckets.length;
+    const bw = Math.max(2, step - 2);
+    buckets.forEach((b, i) => {
+      const x = i * step + 1;
+      const doneH = ((Number(b.done || 0)) / maxTot) * (H - padY * 2);
+      const failH = ((Number(b.failed || 0)) / maxTot) * (H - padY * 2);
+      if (doneH > 0) {
+        svg.appendChild(svgEl("rect", { class: "evo-bar-ok", x: x.toFixed(1), y: (H - padY - doneH).toFixed(1), width: bw.toFixed(1), height: doneH.toFixed(1), rx: 1 }));
+      }
+      if (failH > 0) {
+        svg.appendChild(svgEl("rect", { class: "evo-bar-err", x: x.toFixed(1), y: (H - padY - doneH - failH).toFixed(1), width: bw.toFixed(1), height: failH.toFixed(1), rx: 1 }));
+      }
+    });
+    evoEpisodesChart.appendChild(svg);
+    renderMetaRow(evoEpisodesChart, `${totals.done || 0} done`, `${totals.failed || 0} failed`);
+  }
+
+  function renderTrainingChart(tr) {
+    if (!evoTrainingChart) return;
+    clearEl(evoTrainingChart);
+    const runs = Number((tr && tr.runs) || 0);
+    const latest = tr && tr.latest;
+    const series = (tr && Array.isArray(tr.series)) ? tr.series : [];
+    if (runs < 3 || series.length < 3) {
+      const p = document.createElement("p");
+      p.className = "muted-note";
+      if (latest && typeof latest.baseline_rate === "number" && typeof latest.treatment_rate === "number") {
+        const b = Math.round(latest.baseline_rate * 100);
+        const t = Math.round(latest.treatment_rate * 100);
+        const d = Math.round((latest.delta || (latest.treatment_rate - latest.baseline_rate)) * 100);
+        p.textContent = `${b}% -> ${t}% (${d >= 0 ? "+" : ""}${d}%). Chart unlocks at 3+ runs (${runs}/3).`;
+      } else {
+        p.textContent = `No training cycles yet. Chart unlocks at 3+ runs (${runs}/3).`;
+      }
+      evoTrainingChart.appendChild(p);
+      return;
+    }
+    const W = 240;
+    const H = 80;
+    const padY = 6;
+    const svg = svgEl("svg", { class: "evo-chart-svg", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Self-training baseline vs treatment rate" });
+    svg.appendChild(svgEl("line", { class: "evo-grid-line", x1: 0, y1: H - padY, x2: W, y2: H - padY }));
+    svg.appendChild(svgEl("line", { class: "evo-grid-line", x1: 0, y1: H / 2, x2: W, y2: H / 2 }));
+    svg.appendChild(svgEl("line", { class: "evo-grid-line", x1: 0, y1: padY, x2: W, y2: padY }));
+    const toPts = (key) => series.map((s, i) => {
+      const x = (i / (series.length - 1)) * W;
+      const v = Math.max(0, Math.min(1, Number(s[key] || 0)));
+      const y = padY + (1 - v) * (H - padY * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(" ");
+    svg.appendChild(svgEl("polyline", { class: "evo-line-warn", points: toPts("baseline_rate") }));
+    svg.appendChild(svgEl("polyline", { class: "evo-line-accent", points: toPts("treatment_rate") }));
+    evoTrainingChart.appendChild(svg);
+    renderMetaRow(evoTrainingChart, `${runs} runs`, `${tr.promoted_runs || 0} promoted`);
+  }
+
+  function renderLedgerChart(led) {
+    if (!evoLedgerChart) return;
+    clearEl(evoLedgerChart);
+    const pts = (led && Array.isArray(led.latency_points)) ? led.latency_points : [];
+    const totals = (led && led.totals) || {};
+    if (evoLedgerSummary) {
+      if (totals.total) {
+        const okPct = typeof totals.ok_rate === "number" ? `${Math.round(totals.ok_rate * 100)}% ok` : "—";
+        const avg = typeof totals.avg_ms === "number" ? `${(totals.avg_ms / 1000).toFixed(2)}s avg` : "—";
+        evoLedgerSummary.textContent = `${totals.total} recent calls, ${okPct}, ${avg}.`;
+      } else {
+        evoLedgerSummary.textContent = "Latency and success rate from the live route ledger.";
+      }
+    }
+    if (pts.length < 2) {
+      const p = document.createElement("p");
+      p.className = "muted-note";
+      p.textContent = "Not enough route latency samples yet.";
+      evoLedgerChart.appendChild(p);
+      return;
+    }
+    const vals = pts.map((p) => Number(p.latency_ms || 0));
+    const maxV = Math.max(500, ...vals);
+    const W = 560;
+    const H = 84;
+    const padY = 6;
+    const svg = svgEl("svg", { class: "evo-chart-svg", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Route latency history" });
+    svg.appendChild(svgEl("line", { class: "evo-grid-line", x1: 0, y1: H - padY, x2: W, y2: H - padY }));
+    svg.appendChild(svgEl("line", { class: "evo-grid-line", x1: 0, y1: padY, x2: W, y2: padY }));
+    const coords = vals.map((v, i) => {
+      const x = (i / (vals.length - 1)) * W;
+      const y = padY + (1 - v / maxV) * (H - padY * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    svg.appendChild(svgEl("polyline", { class: "evo-line-chalk", points: coords.join(" ") }));
+    pts.forEach((p, i) => {
+      const x = (i / (pts.length - 1)) * W;
+      const y = padY + (1 - Number(p.latency_ms || 0) / maxV) * (H - padY * 2);
+      if (p.outcome !== "ok") {
+        svg.appendChild(svgEl("circle", { cx: x.toFixed(1), cy: y.toFixed(1), r: 2.6, class: "evo-bar-err" }));
+      }
+    });
+    evoLedgerChart.appendChild(svg);
+    renderMetaRow(evoLedgerChart, `${pts.length} recent calls`, `peak ${(maxV / 1000).toFixed(2)}s`);
+  }
+
+  async function loadEvolution() {
+    if (!evoRamChart && !evoEpisodesChart && !evoTrainingChart && !evoLedgerChart) return;
+    try {
+      const res = await apiJson("/api/evolution", { method: "GET", headers: apiHeaders(false) });
+      if (res.authFailed || !res.ok) return;
+      const d = res.data || {};
+      renderRamChart(d.perception);
+      renderEpisodesChart(d.episodes);
+      renderTrainingChart(d.training);
+      renderLedgerChart(d.ledger);
+    } catch (_e) {
+      console.warn("ELORA evolution load:", _e);
+    }
+  }
+
   const initialHash = (window.location.hash || "").replace(/^#/, "");
   if (initialHash && views[initialHash]) switchView(initialHash);
   loadProject();
@@ -2971,5 +3595,5 @@
   refreshVitals();
   loadVoiceStudio();
   loadTraining();
-  setInterval(refreshVitals, 20000);
+  loadEvolution();
 })();

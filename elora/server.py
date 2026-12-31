@@ -13,6 +13,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
@@ -73,6 +74,105 @@ _STATIC_ALLOWLIST: dict[str, tuple[str, str]] = {
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
 }
 _DEFAULT_UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+_PULSE_CACHE_TTL_S = 2.0
+_EVOLUTION_MAX_TAIL = 200
+
+
+def _read_json_safe(path: Path) -> Any:
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+
+
+def _read_jsonl_tail(path: Path, limit: int = _EVOLUTION_MAX_TAIL, *, max_bytes: int = 262_144) -> list[dict[str, Any]]:
+    """Read up to ``limit`` valid JSON objects from the end of a JSONL file."""
+    cap = max(1, min(_EVOLUTION_MAX_TAIL, int(limit)))
+    if not path.is_file():
+        return []
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+                raw = fh.read()
+                nl = raw.find(b"\n")
+                if nl >= 0:
+                    raw = raw[nl + 1 :]
+            else:
+                raw = fh.read()
+    except OSError:
+        return []
+    out: list[dict[str, Any]] = []
+    for ln in raw.decode("utf-8", errors="replace").splitlines()[-cap:]:
+        if not ln.strip():
+            continue
+        try:
+            obj = json.loads(ln)
+            if isinstance(obj, dict):
+                out.append(obj)
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+def _file_sig(path: Path) -> tuple[int, int]:
+    try:
+        st = path.stat()
+        return (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (0, 0)
+
+
+def _trim_training_run(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(row, dict):
+        return None
+    return {
+        "ts": int(row.get("ts") or 0),
+        "baseline_rate": float(row.get("baseline_rate") or 0.0),
+        "treatment_rate": float(row.get("treatment_rate") or 0.0),
+        "delta": float(row.get("delta") or 0.0),
+        "promoted": bool(row.get("promoted", False)),
+        "train_count": int(row.get("train_count") or 0),
+        "heldout_count": int(row.get("heldout_count") or 0),
+        "weak_origins": [str(x)[:60] for x in (row.get("weak_origins") or [])[:6]],
+    }
+
+
+def _last_reflection_line(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            if size > 4096:
+                fh.seek(size - 4096)
+            raw = fh.read()
+    except OSError:
+        return ""
+    lines = [ln.strip() for ln in raw.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    return redact_secrets(lines[-1])[:280]
+
+
+def _float_or_zero(val: Any, ndigits: int = 1) -> float:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return 0.0
+    if num != num:
+        return 0.0
+    return round(num, ndigits)
+
+
+def _int_or_zero(val: Any) -> int:
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _messages_byte_size(messages: list[dict]) -> int:
@@ -366,6 +466,8 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             return
 
         get_routes = {
+            "/api/pulse": self._handle_pulse,
+            "/api/evolution": self._handle_evolution,
             "/api/events": self._handle_events_get,
             "/api/approvals": self._handle_approvals_get,
             "/api/shipyard": self._handle_shipyard_get,
@@ -402,6 +504,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/voice/studio/delete",
             "/api/voice/studio/autonomy",
             "/api/voice/studio/render",
+            "/api/voice/studio/stop",
             "/api/training/toggle",
             "/api/training/run",
             "/api/goals",
@@ -519,6 +622,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/voice/studio/delete": self._handle_voice_studio_delete,
             "/api/voice/studio/autonomy": self._handle_voice_studio_autonomy,
             "/api/voice/studio/render": self._handle_voice_studio_render,
+            "/api/voice/studio/stop": self._handle_voice_studio_stop,
             "/api/training/toggle": self._handle_training_toggle,
             "/api/training/run": self._handle_training_run,
         }
@@ -531,6 +635,8 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
 
         if path in _STATIC_ALLOWLIST or path in (
             "/api/status",
+            "/api/pulse",
+            "/api/evolution",
             "/api/observatory",
             "/api/windows",
             "/api/screen/latest",
@@ -1080,6 +1186,422 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
         play = bool(data.get("play", True))
         res = voice_studio.speak_with_profile(text, slug=slug, play=play, play_async=True)
         self._send_json(200 if res.get("ok") else 400, res)
+
+    def _handle_voice_studio_stop(self) -> None:
+        res = voice_studio.stop_speaking()
+        self._send_json(200 if res.get("ok") else 400, res)
+
+    def _build_pulse_snapshot(self) -> dict[str, Any]:
+        """Pure file-read snapshot for /api/pulse (zero subprocesses, 2s TTL/mtime cached)."""
+        state_dir = self._state_dir()
+        mem_dir = self.server.persona_path.parent
+        repo_root = self._repo_root()
+        profiles_path = voice_studio._profiles_path()
+        watched = (
+            state_dir / "status.json",
+            state_dir / "wake.json",
+            state_dir / "approvals.json",
+            state_dir / "training_runs.jsonl",
+            state_dir / "goals.json",
+            state_dir / "daemon_pause.flag",
+            mem_dir / "reflections.md",
+            profiles_path,
+            state_dir / "actions.jsonl",
+            state_dir / "episodes.jsonl",
+            state_dir / "defense.jsonl",
+            state_dir / "heal.jsonl",
+            state_dir / "supervisor.jsonl",
+            state_dir / "wake.jsonl",
+        )
+        sig = tuple(_file_sig(p) for p in watched)
+        now_mono = time.monotonic()
+        now_wall = time.time()
+
+        with self.server._pulse_lock:
+            cached = self.server._pulse_cache
+            if cached is not None and cached["sig"] == sig and (now_mono - cached["ts_mono"]) < _PULSE_CACHE_TTL_S:
+                snap = dict(cached["data"])
+                snap["daemon"] = dict(snap["daemon"])
+                snap["wake"] = dict(snap["wake"])
+                snap["training"] = dict(snap["training"])
+                snap["voice"] = dict(snap["voice"])
+                updated_ts = cached["daemon_updated_ts"]
+                if updated_ts is not None:
+                    age_s = round(max(0.0, now_wall - updated_ts), 1)
+                    snap["daemon"]["age_s"] = age_s
+                    snap["daemon"]["alive"] = age_s <= 120.0
+                wake_updated_ts = cached["wake_updated_ts"]
+                if wake_updated_ts is not None:
+                    snap["wake"]["alive"] = max(0.0, now_wall - wake_updated_ts) <= 120.0
+            else:
+                status_raw = _read_json_safe(state_dir / "status.json")
+                status_obj = status_raw if isinstance(status_raw, dict) else {}
+                raw_upd = status_obj.get("updated_ts")
+                daemon_updated_ts: float | None = None
+                try:
+                    if raw_upd is not None:
+                        daemon_updated_ts = float(raw_upd)
+                except (TypeError, ValueError):
+                    daemon_updated_ts = None
+                age_s = round(max(0.0, now_wall - daemon_updated_ts), 1) if daemon_updated_ts is not None else -1.0
+                daemon_alive = daemon_updated_ts is not None and age_s <= 120.0
+
+                q_counts = {"queued": 0, "running": 0, "done": 0, "failed": 0}
+                q_raw = status_obj.get("queue")
+                if isinstance(q_raw, dict):
+                    for k in q_counts:
+                        q_counts[k] = _int_or_zero(q_raw.get(k))
+                else:
+                    goals_raw = _read_json_safe(state_dir / "goals.json")
+                    g_items = goals_raw if isinstance(goals_raw, list) else (
+                        goals_raw.get("goals") if isinstance(goals_raw, dict) and isinstance(goals_raw.get("goals"), list) else (
+                            goals_raw.get("items") if isinstance(goals_raw, dict) and isinstance(goals_raw.get("items"), list) else []
+                        )
+                    )
+                    for g in g_items:
+                        if isinstance(g, dict):
+                            st = str(g.get("status") or "")
+                            if st in q_counts:
+                                q_counts[st] += 1
+
+                perc = status_obj.get("perception") if isinstance(status_obj.get("perception"), dict) else {}
+                env_raw = perc.get("env") if isinstance(perc.get("env"), dict) else {}
+                env = {
+                    "ram_free_mb": _float_or_zero(env_raw.get("ram_free_mb"), 1),
+                    "ram_total_mb": _float_or_zero(env_raw.get("ram_total_mb"), 1),
+                    "c_free_gb": _float_or_zero(env_raw.get("c_free_gb"), 1),
+                }
+                prev_valid_env = cached.get("last_valid_env") if isinstance(cached, dict) else None
+                if env["ram_total_mb"] <= 0.0:
+                    if isinstance(prev_valid_env, dict) and _float_or_zero(prev_valid_env.get("ram_total_mb"), 1) > 0.0:
+                        env = dict(prev_valid_env)
+                    else:
+                        for row in reversed(_read_jsonl_tail(state_dir / "perception.jsonl", 10, max_bytes=32_768)):
+                            row_env = row.get("env")
+                            if isinstance(row_env, dict) and _float_or_zero(row_env.get("ram_total_mb"), 1) > 0.0:
+                                env = {
+                                    "ram_free_mb": _float_or_zero(row_env.get("ram_free_mb"), 1),
+                                    "ram_total_mb": _float_or_zero(row_env.get("ram_total_mb"), 1),
+                                    "c_free_gb": _float_or_zero(row_env.get("c_free_gb"), 1),
+                                }
+                                break
+                last_valid_env = dict(env) if env["ram_total_mb"] > 0.0 else None
+                findings_raw = perc.get("findings") if isinstance(perc.get("findings"), list) else []
+                findings = [
+                    {
+                        "key": str(f.get("key") or "")[:64],
+                        "message": redact_secrets(str(f.get("message") or ""))[:240],
+                    }
+                    for f in findings_raw[:10]
+                    if isinstance(f, dict)
+                ]
+                heal_raw = status_obj.get("heal")
+                heal = dict(heal_raw) if isinstance(heal_raw, dict) else {}
+                try:
+                    paused = bool(is_daemon_paused(state_dir))
+                except Exception:
+                    paused = False
+
+                wake_raw = _read_json_safe(state_dir / "wake.json")
+                wake_obj = wake_raw if isinstance(wake_raw, dict) else {}
+                wake_upd_raw = wake_obj.get("updated_ts")
+                wake_updated_ts: float | None = None
+                try:
+                    if wake_upd_raw is not None:
+                        wake_updated_ts = float(wake_upd_raw)
+                except (TypeError, ValueError):
+                    wake_updated_ts = None
+                wake_alive = wake_updated_ts is not None and max(0.0, now_wall - wake_updated_ts) <= 120.0
+
+                approvals_raw = _read_json_safe(state_dir / "approvals.json")
+                ap_items: list[Any] = []
+                if isinstance(approvals_raw, dict) and isinstance(approvals_raw.get("items"), list):
+                    ap_items = approvals_raw["items"]
+                elif isinstance(approvals_raw, list):
+                    ap_items = approvals_raw
+                approvals_pending = sum(
+                    1 for item in ap_items if isinstance(item, dict) and item.get("status") == "pending"
+                )
+
+                runs_tail = _read_jsonl_tail(state_dir / "training_runs.jsonl", _EVOLUTION_MAX_TAIL)
+                promoted_runs = sum(1 for r in runs_tail if r.get("promoted"))
+                latest_run = _trim_training_run(runs_tail[-1]) if runs_tail else None
+
+                active_slug = ""
+                active_name = ""
+                engine = ""
+                auto_enabled = False
+                try:
+                    vst = voice_studio.get_studio_state()
+                    active_slug = str(vst.get("active") or "")
+                    profiles = vst.get("profiles") if isinstance(vst.get("profiles"), list) else []
+                    active_prof = next((p for p in profiles if isinstance(p, dict) and p.get("slug") == active_slug), None)
+                    if active_prof is None and profiles and isinstance(profiles[0], dict):
+                        active_prof = profiles[0]
+                    if active_prof is not None:
+                        active_name = str(active_prof.get("name") or "")
+                        engine = str(active_prof.get("engine") or "")
+                    auto_obj = vst.get("autonomy") if isinstance(vst.get("autonomy"), dict) else {}
+                    auto_enabled = bool(auto_obj.get("enabled", False))
+                except Exception:
+                    pass
+
+                last_event: dict[str, Any] | None = None
+                try:
+                    evs = collect_events(state_dir, root=repo_root, kind="all", limit=1)
+                    if evs:
+                        ev0 = evs[0]
+                        last_event = {
+                            "kind": str(ev0.get("kind") or ""),
+                            "ts": _int_or_zero(ev0.get("ts")),
+                            "title": redact_secrets(str(ev0.get("title") or ""))[:180],
+                            "detail": redact_secrets(str(ev0.get("detail") or ""))[:260],
+                            "level": str(ev0.get("level") or "info"),
+                        }
+                except Exception:
+                    last_event = None
+
+                last_reflection = _last_reflection_line(mem_dir / "reflections.md")
+
+                snap = {
+                    "ok": True,
+                    "ts": int(now_wall),
+                    "daemon": {
+                        "alive": daemon_alive,
+                        "pid": _int_or_zero(status_obj.get("pid")),
+                        "age_s": age_s,
+                        "cycles": _int_or_zero(status_obj.get("cycles")),
+                        "paused": paused,
+                        "last_outcome": str(status_obj.get("last_outcome") or ""),
+                        "queue": q_counts,
+                        "env": env,
+                        "findings": findings,
+                        "heal": heal,
+                    },
+                    "wake": {
+                        "alive": wake_alive,
+                        "listening": bool(wake_obj.get("listening", False)),
+                        "device": str(wake_obj.get("device") or ""),
+                        "last_heard": redact_secrets(str(wake_obj.get("last_heard") or ""))[:200],
+                    },
+                    "training": {
+                        "running": False,
+                        "started_at": 0,
+                        "runs": len(runs_tail),
+                        "promoted_runs": promoted_runs,
+                        "latest": latest_run,
+                    },
+                    "voice": {
+                        "active_slug": active_slug,
+                        "active_name": active_name,
+                        "engine": engine,
+                        "auto_enabled": auto_enabled,
+                        "speaking": False,
+                        "speaking_slug": "",
+                    },
+                    "approvals_pending": approvals_pending,
+                    "cooldowns": 0,
+                    "last_event": last_event,
+                    "last_reflection": last_reflection,
+                }
+                self.server._pulse_cache = {
+                    "sig": sig,
+                    "ts_mono": now_mono,
+                    "daemon_updated_ts": daemon_updated_ts,
+                    "wake_updated_ts": wake_updated_ts,
+                    "last_valid_env": last_valid_env,
+                    "data": {
+                        **snap,
+                        "daemon": dict(snap["daemon"]),
+                        "wake": dict(snap["wake"]),
+                        "training": dict(snap["training"]),
+                        "voice": dict(snap["voice"]),
+                    },
+                }
+
+        # Always overlay volatile in-memory state so live transitions show immediately.
+        speak_st = voice_studio.get_speak_state()
+        snap["ts"] = int(now_wall)
+        snap["training"]["running"] = bool(_TRAINING_STATE["running"])
+        snap["training"]["started_at"] = _int_or_zero(_TRAINING_STATE["started_at"])
+        snap["voice"]["speaking"] = bool(speak_st.get("speaking"))
+        snap["voice"]["speaking_slug"] = str(speak_st.get("slug") or "")
+        snap["cooldowns"] = int(self.server.router.breaker.active_count())
+        return snap
+
+    def _handle_pulse(self) -> None:
+        self._send_json(200, self._build_pulse_snapshot())
+
+    def _handle_evolution(self) -> None:
+        from urllib.parse import parse_qs
+
+        qs = parse_qs(urlsplit(self.path).query)
+        try:
+            limit = int((qs.get("limit") or [str(_EVOLUTION_MAX_TAIL)])[0])
+        except ValueError:
+            limit = _EVOLUTION_MAX_TAIL
+        limit = max(1, min(_EVOLUTION_MAX_TAIL, limit))
+
+        state_dir = self._state_dir()
+        mem_dir = self.server.persona_path.parent
+
+        # 1. Episodes aggregation (real buckets & origins, zero fake points)
+        ep_rows = _read_jsonl_tail(state_dir / "episodes.jsonl", limit)
+        ep_totals = {"total": 0, "done": 0, "failed": 0, "other": 0}
+        ep_buckets: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        ep_origins: dict[str, dict[str, Any]] = {}
+        for row in ep_rows:
+            status = str(row.get("status") or "").lower()
+            ep_totals["total"] += 1
+            if status == "done":
+                ep_totals["done"] += 1
+            elif status == "failed":
+                ep_totals["failed"] += 1
+            else:
+                ep_totals["other"] += 1
+            ts_val = _int_or_zero(row.get("ts"))
+            if ts_val > 0:
+                dt = datetime.fromtimestamp(ts_val, tz=timezone.utc)
+                bkey = dt.strftime("%m-%d %Hh")
+                bucket = ep_buckets.setdefault(
+                    bkey, {"label": bkey, "ts": ts_val, "done": 0, "failed": 0, "other": 0, "total": 0}
+                )
+                bucket["total"] += 1
+                if status == "done":
+                    bucket["done"] += 1
+                elif status == "failed":
+                    bucket["failed"] += 1
+                else:
+                    bucket["other"] += 1
+            origin = str(row.get("origin") or "manual")[:60]
+            ob = ep_origins.setdefault(origin, {"origin": origin, "done": 0, "failed": 0, "total": 0})
+            ob["total"] += 1
+            if status == "done":
+                ob["done"] += 1
+            elif status == "failed":
+                ob["failed"] += 1
+        recent_origins = sorted(ep_origins.values(), key=lambda r: (-r["total"], r["origin"]))[:10]
+        bucket_list = list(ep_buckets.values())[-24:]
+
+        # 2. Ledger aggregation (provider:model ok_rate, avg latency, recent latency points)
+        ledger_rows = _read_jsonl_tail(mem_dir / "ledger.jsonl", limit)
+        route_stats: dict[str, dict[str, Any]] = {}
+        latency_points: list[dict[str, Any]] = []
+        led_ok = 0
+        led_total = 0
+        led_lats: list[int] = []
+        for row in ledger_rows:
+            prov = str(row.get("provider") or "").strip()
+            model = str(row.get("model") or "").strip()
+            if not prov and not model:
+                continue
+            route = f"{prov}:{model}"
+            rs = route_stats.setdefault(
+                route, {"route": route, "provider": prov, "model": model, "ok": 0, "total": 0, "lats": []}
+            )
+            outcome = str(row.get("outcome") or "")
+            is_ok = outcome == "ok"
+            rs["total"] += 1
+            led_total += 1
+            if is_ok:
+                rs["ok"] += 1
+                led_ok += 1
+            ms = row.get("latency_ms")
+            if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms >= 0:
+                ms_i = int(ms)
+                if is_ok:
+                    rs["lats"].append(ms_i)
+                    led_lats.append(ms_i)
+                latency_points.append({
+                    "ts": str(row.get("ts") or "")[:32],
+                    "route": route,
+                    "latency_ms": ms_i,
+                    "outcome": outcome[:24],
+                })
+        routes_out = []
+        for rs in sorted(route_stats.values(), key=lambda r: (-r["total"], r["route"]))[:12]:
+            lats = rs["lats"]
+            routes_out.append({
+                "route": rs["route"],
+                "provider": rs["provider"],
+                "model": rs["model"],
+                "ok": rs["ok"],
+                "total": rs["total"],
+                "ok_rate": round(rs["ok"] / rs["total"], 3) if rs["total"] else None,
+                "avg_ms": int(sum(lats) / len(lats)) if lats else None,
+            })
+
+        # 3. Perception RAM time series
+        perc_rows = _read_jsonl_tail(state_dir / "perception.jsonl", limit)
+        ram_series: list[dict[str, Any]] = []
+        for row in perc_rows:
+            env = row.get("env")
+            if not isinstance(env, dict):
+                continue
+            raw_free = env.get("ram_free_mb")
+            if isinstance(raw_free, bool) or not isinstance(raw_free, (int, float)):
+                continue
+            ram_series.append({
+                "ts": _int_or_zero(row.get("ts")),
+                "ram_free_mb": round(float(raw_free), 1),
+                "ram_total_mb": _float_or_zero(env.get("ram_total_mb"), 1),
+                "c_free_gb": _float_or_zero(env.get("c_free_gb"), 1),
+            })
+        ram_vals = [p["ram_free_mb"] for p in ram_series]
+
+        # 4. Training runs (ONLY include series if len >= 3 — zero fake points)
+        train_rows = _read_jsonl_tail(state_dir / "training_runs.jsonl", limit)
+        promoted_runs = sum(1 for r in train_rows if r.get("promoted"))
+        latest_train = _trim_training_run(train_rows[-1]) if train_rows else None
+        train_series: list[dict[str, Any]] = []
+        if len(train_rows) >= 3:
+            for r in train_rows:
+                trimmed = _trim_training_run(r)
+                if trimmed is not None:
+                    train_series.append({
+                        "ts": trimmed["ts"],
+                        "baseline_rate": trimmed["baseline_rate"],
+                        "treatment_rate": trimmed["treatment_rate"],
+                        "delta": trimmed["delta"],
+                        "promoted": trimmed["promoted"],
+                    })
+
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "ts": int(time.time()),
+                "limit": limit,
+                "episodes": {
+                    "totals": ep_totals,
+                    "buckets": bucket_list,
+                    "recent_origins": recent_origins,
+                },
+                "ledger": {
+                    "totals": {
+                        "total": led_total,
+                        "ok": led_ok,
+                        "ok_rate": round(led_ok / led_total, 3) if led_total else None,
+                        "avg_ms": int(sum(led_lats) / len(led_lats)) if led_lats else None,
+                    },
+                    "routes": routes_out,
+                    "latency_points": latency_points[-60:],
+                },
+                "perception": {
+                    "count": len(ram_series),
+                    "ram_series": ram_series,
+                    "latest": ram_series[-1] if ram_series else None,
+                    "min_mb": min(ram_vals) if ram_vals else None,
+                    "max_mb": max(ram_vals) if ram_vals else None,
+                },
+                "training": {
+                    "runs": len(train_rows),
+                    "promoted_runs": promoted_runs,
+                    "latest": latest_train,
+                    "series": train_series,
+                },
+            },
+        )
 
     def _handle_training_get(self) -> None:
         trainer = SelfTrainer(self._repo_root(), state_dir=self._state_dir())
@@ -1873,6 +2395,8 @@ class EloraHTTPServer(ThreadingHTTPServer):
         self.profile_path = Path(profile_path) if profile_path is not None else None
         self.static_assets = static_assets
         self.token = token
+        self._pulse_lock = threading.Lock()
+        self._pulse_cache: dict[str, Any] | None = None
         self._thread_sem = threading.BoundedSemaphore(max(1, int(self.limits.max_threads)))
         self.sessions = SessionStore(
             max_sessions=self.limits.max_sessions,
