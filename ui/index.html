@@ -779,7 +779,10 @@
                     <h2 class="panel-title" id="voice-console-title">Voice &amp; Audio Diagnostics</h2>
                     <p class="panel-sub">Test live microphone input level and configure Windows SAPI speech output.</p>
                   </div>
-                  <button type="button" id="mic-level-btn" class="btn-subtle">Test mic level</button>
+                  <div class="head-actions">
+                    <button type="button" id="mic-level-btn" class="btn-subtle">Test mic level</button>
+                    <button type="button" id="vosk-test-btn" class="btn-subtle" title="Record 4.5s via browser mic and transcribe 100% offline with Vosk">Offline STT (Vosk)</button>
+                  </div>
                 </div>
                 <div class="mic-meter-wrap">
                   <div class="mic-meter-track" role="meter" aria-label="Microphone peak level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="mic-meter-role">

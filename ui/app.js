@@ -3325,6 +3325,8 @@
   const vsEnginesNote = document.getElementById("vs-engines-note");
   const vsAutoToggle = document.getElementById("vs-auto-toggle");
   const vsStopBtn = document.getElementById("vs-stop-btn");
+  const voskTestBtn = document.getElementById("vosk-test-btn");
+  const micLevelTextEl = document.getElementById("mic-level-text");
   const vsProfilesList = document.getElementById("vs-profiles-list");
   const vsCreateForm = document.getElementById("vs-create-form");
   const vsNameInput = document.getElementById("vs-name-input");
@@ -3353,6 +3355,87 @@
   }
   if (vsStopBtn) {
     vsStopBtn.addEventListener("click", stopVoicePlayback);
+  }
+
+  function bytesToBase64(bytes) {
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  async function recordAndTranscribeOffline() {
+    if (!voskTestBtn) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+      showBanner("Browser microphone recording is unavailable here.", true);
+      return;
+    }
+    voskTestBtn.disabled = true;
+    const origLabel = voskTestBtn.textContent;
+    voskTestBtn.textContent = "Recording 4.5s…";
+    isListeningLocal = true;
+    syncPresenceState();
+    if (micLevelTextEl) micLevelTextEl.textContent = "Recording 4.5s for 100% offline Vosk transcription…";
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/webm")
+          ? "audio/webm"
+          : "";
+      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      const chunks = [];
+      const done = new Promise((resolve, reject) => {
+        rec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+        rec.onerror = (ev) => reject(ev.error || new Error("record_error"));
+        rec.onstop = () => resolve();
+      });
+      rec.start();
+      await new Promise((r) => setTimeout(r, 4500));
+      if (rec.state !== "inactive") rec.stop();
+      await done;
+      const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+      if (blob.size < 100) {
+        showBanner("Captured audio was empty — check mic mute.", true);
+        if (micLevelTextEl) micLevelTextEl.textContent = "Captured audio was empty. Check headset mute.";
+        return;
+      }
+      voskTestBtn.textContent = "Transcribing…";
+      const buf = new Uint8Array(await blob.arrayBuffer());
+      const ext = (blob.type || "").includes("ogg") ? "ogg" : "webm";
+      const res = await apiJson("/api/voice/transcribe", {
+        method: "POST",
+        headers: apiHeaders(true),
+        body: JSON.stringify({ audio_b64: bytesToBase64(buf), ext }),
+      });
+      if (res.authFailed) return;
+      if (res.ok && res.data.text) {
+        if (micLevelTextEl) micLevelTextEl.textContent = `Vosk (offline) heard: "${res.data.text}"`;
+        showBanner(`Offline STT heard: ${res.data.text}`, false);
+      } else if (res.ok) {
+        if (micLevelTextEl) micLevelTextEl.textContent = "Vosk (offline) heard silence — try speaking closer to the mic.";
+        showBanner("Offline STT heard no clear speech.", false);
+      } else {
+        const msg = res.data.error_code || res.status;
+        if (micLevelTextEl) micLevelTextEl.textContent = `Offline STT failed (${msg}).`;
+        showBanner(`Offline STT failed: ${msg}`, true);
+      }
+    } catch (_e) {
+      if (micLevelTextEl) micLevelTextEl.textContent = "Microphone access denied or unavailable.";
+      showBanner("Offline STT: microphone permission denied or unavailable.", true);
+    } finally {
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      voskTestBtn.textContent = origLabel;
+      voskTestBtn.disabled = false;
+      isListeningLocal = false;
+      syncPresenceState();
+    }
+  }
+  if (voskTestBtn) {
+    voskTestBtn.addEventListener("click", recordAndTranscribeOffline);
   }
 
   const trainingSummary = document.getElementById("training-summary");
@@ -3391,6 +3474,12 @@
           eng.piper ? "piper" : null,
         ].filter(Boolean).join(" + ") || "No local engine";
         vsEnginesNote.textContent = `Active synthesis stack: ${activeEng}`;
+      }
+      if (voskTestBtn) {
+        voskTestBtn.disabled = !eng.vosk_stt;
+        voskTestBtn.title = eng.vosk_stt
+          ? "Record 4.5s via browser mic and transcribe 100% offline with Vosk"
+          : "Vosk offline STT model not found on D:\\Models\\vosk";
       }
       if (vsEngineSelect) {
         const kokoroOpt = Array.from(vsEngineSelect.options).find((o) => o.value === "kokoro");
