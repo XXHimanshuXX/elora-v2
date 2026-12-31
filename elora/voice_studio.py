@@ -195,6 +195,7 @@ def save_profile(spec: dict[str, Any], path: Path | None = None) -> dict[str, An
         "name": name,
         "engine": str(spec.get("engine") or "sapi-dsp").strip()[:24],
         "base_voice": str(spec.get("base_voice") or "").strip()[:160],
+        "edge_voice": str(spec.get("edge_voice") or "").strip()[:80],
         "rate": int(round(_clamp_num(spec.get("rate", 0), -10, 10, 0))),
         "pitch_semitones": round(_clamp_num(spec.get("pitch_semitones", 0.0), -6.0, 6.0, 0.0), 2),
         "warmth_db": round(_clamp_num(spec.get("warmth_db", 0.0), -6.0, 9.0, 0.0), 1),
@@ -358,6 +359,55 @@ def _render_sapi_wav(text: str, out_wav: Path, profile: dict[str, Any]) -> dict[
     return {"ok": True, "path": str(out_wav), "bytes": out_wav.stat().st_size}
 
 
+def _render_edge_tts_wav(text: str, out_wav: Path, profile: dict[str, Any]) -> dict[str, Any]:
+    """Render neural speech via optional edge-tts + ffmpeg to 22.05kHz mono WAV."""
+    if not _has_module("edge_tts"):
+        return {"ok": False, "error_code": "edge_tts_missing"}
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return {"ok": False, "error_code": "ffmpeg_missing"}
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    tmp_mp3 = out_wav.with_suffix(".edge.mp3")
+    voice_name = str(profile.get("edge_voice") or "en-US-AriaNeural").strip()
+    rate_int = int(round(_clamp_num(profile.get("rate", 0), -10, 10, 0)))
+    rate_pct = f"{rate_int * 6:+d}%"
+    child_code = (
+        "import asyncio, json, sys, edge_tts\n"
+        "cfg = json.loads(sys.stdin.read())\n"
+        "async def main():\n"
+        "    await edge_tts.Communicate(cfg['text'], cfg['voice'], rate=cfg['rate']).save(cfg['out'])\n"
+        "asyncio.run(main())\n"
+    )
+    payload = json.dumps({"text": text, "voice": voice_name, "rate": rate_pct, "out": str(tmp_mp3)}, ensure_ascii=True)
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", child_code],
+            input=payload,
+            capture_output=True,
+            text=True,
+            timeout=25.0,
+            creationflags=_CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        if proc.returncode != 0 or not tmp_mp3.is_file() or tmp_mp3.stat().st_size <= 0:
+            return {"ok": False, "error_code": "edge_tts_failed"}
+        conv = subprocess.run(
+            [ffmpeg, "-y", "-i", str(tmp_mp3), "-ar", "22050", "-ac", "1", str(out_wav)],
+            capture_output=True,
+            text=True,
+            timeout=20.0,
+            creationflags=_CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        if conv.returncode != 0 or not out_wav.is_file() or out_wav.stat().st_size <= 44:
+            return {"ok": False, "error_code": "edge_ffmpeg_failed"}
+        return {"ok": True, "path": str(out_wav), "bytes": out_wav.stat().st_size, "engine": "edge-tts", "voice": voice_name}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error_code": "edge_tts_timeout"}
+    except OSError as exc:
+        return {"ok": False, "error_code": type(exc).__name__}
+    finally:
+        tmp_mp3.unlink(missing_ok=True)
+
+
 def synthesize_profile(
     text: str,
     *,
@@ -376,7 +426,16 @@ def synthesize_profile(
     final_wav = out_dir / f"{profile['slug']}.wav"
 
     with _RENDER_LOCK:
-        raw_res = _render_sapi_wav(clean, raw_wav, profile)
+        used_engine = "sapi"
+        want_edge = str(profile.get("engine") or "").strip().lower() in ("edge-tts", "edge", "neural")
+        if want_edge and _has_module("edge_tts"):
+            raw_res = _render_edge_tts_wav(clean, raw_wav, profile)
+            if raw_res.get("ok"):
+                used_engine = "edge-tts"
+            else:
+                raw_res = _render_sapi_wav(clean, raw_wav, profile)
+        else:
+            raw_res = _render_sapi_wav(clean, raw_wav, profile)
         if not raw_res.get("ok"):
             return raw_res
 
@@ -406,6 +465,7 @@ def synthesize_profile(
         "ok": True,
         "slug": profile["slug"],
         "name": profile["name"],
+        "engine": used_engine,
         "dsp_applied": dsp_applied,
         "path": str(final_wav),
         "bytes": size_bytes,
