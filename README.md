@@ -4,15 +4,20 @@ Local-first, zero-dependency (Python stdlib) autonomous AI orchestrator and desk
 
 ELORA routes chat and tool-calling tasks across configured free OpenAI-compatible model gateways using live ledger-based health scoring, persists memory and goal state as plain files, exposes a hardened loopback web UI (`127.0.0.1:8765`), and runs a background daemon with continuous perception, wake-word voice listening, self-healing, packaging/deploy, and a rubric judge gate.
 
-> **Status & honesty note:** ELORA is an actively built personal system (tracked in [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md)). All modules listed below are implemented and covered by **311 unit tests (`2` skipped)** plus live local checks. Free-tier upstream model reliability fluctuates, live human-spoken wake-word accuracy has not yet been proven with recorded speech, and a multi-day unattended soak run is still open.
+> **Status & honesty note:** ELORA is an actively built personal system (tracked in [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md)). All modules listed below are implemented and covered by **334 unit tests (`2` skipped)** plus live Playwright visual/DOM checks (`0` console errors, `0` horizontal overflow at `1440×900` and `390×844`). **3/3 live A/B self-training cycles** are promoted (`33.3%→66.7%`, `50.0%→75.0%`, `50.0%→100.0%`), and the offline `Kokoro 82M → Vosk STT` round-trip is verified live (`1.85s`). Free-tier upstream model reliability fluctuates, live human-spoken wake-word accuracy still needs an on-mic spoken test, and a multi-day unattended soak run is still open.
 
 ---
 
 ## Requirements
 
 - **OS:** Windows 10/11 (primary target for SAPI voice, desktop actuation, PowerShell observatory, and Startup logon launcher; core router/daemon/memory/builder code runs cross-platform).
-- **Python:** 3.12+ (stdlib only for the core runtime; no `requirements.txt` or Node build step).
-- **Optional (already used on Windows for voice):** `pywin32` in the same Python interpreter that runs `elora.py serve` and `elora.py daemon`.
+- **Python:** 3.12+ (3.14 verified; stdlib only for the core runtime; no `requirements.txt` or Node build step).
+- **Optional (Windows voice & offline neural stack):**
+  - `pywin32` for Windows SAPI voice & in-process STT.
+  - `kokoro-onnx` + local ONNX weights on `D:\Models\kokoro\` (`115.2 MB`, 54 voices) for **100% offline neural TTS** (runs in a short-lived child process so ONNX RAM is freed immediately after synthesis).
+  - `vosk` + `D:\Models\vosk\vosk-model-small-en-us-0.15` (`67.6 MB`) + `ffmpeg` for **100% offline STT** (`1.85s` verified `Kokoro → Vosk` round-trip).
+  - `edge-tts` for optional online neural TTS fallback.
+  - `ffmpeg` for vocal DSP shaping (sample-rate normalized pitch shift, warmth/presence EQ, compressor, `loudnorm`).
 - **Provider API keys** (set in your environment; key names only — never committed):
   - `ELORA_LIBERTAI_API_KEY`
   - `ELORA_COARENA_API_KEY`
@@ -44,19 +49,17 @@ Open `http://127.0.0.1:8765` in a local browser. Static assets are served straig
 
 ## Web UI (`127.0.0.1:8765`)
 
-Six views in a single loopback page (`Deck`, `Eyes & Hands`, `Brain`, `Shipyard`, `Timeline`, `Machine`):
+Six views in a single loopback page (`Presence`, `Senses`, `Mind`, `Forge`, `Life Log`, `System`) with a living **Anime/Manga × NERV/MAGI** companion stage (halftone screentone, radial speed-lines, JP/EN figure-ground state stamps, NERV caution stripes on `ARMED`, hard cel shadows, spring overshoot, `prefers-reduced-motion` support, and opt-in Web Audio SFX):
 
-1. **Deck** — Multi-turn streaming chat with saved history sidebar, lane/model picker (`Auto (failover)` or pinned target), **`Tools`** toggle (default ON — runs real tool-calling `agent_mode` and renders inline `tool_calls` trace chips + `0–10` rubric score), `Stealth` (no-memory) toggle, `Speak` TTS reply toggle, selectable `Input mic` dropdown, file attach, and one-shot `Listen` button.
-2. **Eyes & Hands** — Live PNG screen capture (`2560×1440` tested), click-to-act canvas (refused until flipped from **Locked** to **Armed**), **UI Elements** inspector (`desktop.ui_tree` + `desktop.click_element` with UIA `InvokePattern`/Toggle/SelectionItem priority, `WindowFromPoint` occlusion check, and non-LLM-disableable mouse-move override), app launch, text/key injection, and open-window focus controls.
-3. **Brain** — Live route matrix showing all 17 configured targets across 4 lanes with real `memory/ledger.jsonl` reliability (`ok%`, `ok/total`, average latency), cooldown clear, and API key presence matrix.
-4. **Shipyard** — Approvals inbox, builds & deployments (`pack`/`deploy`/`rollback` with inline confirmation), and self-extension candidates.
-5. **Timeline** — Live unified event stream, recurring schedules & watchers, connectors status, and zip + SHA-256 backups.
-6. **Machine** —
-   - **ELORA anatomy** (reads real `state/authority.json` mode rather than hardcoded defaults)
-   - **Resources & defense** (RAM, `C:`/`D:` free space, Defender/firewall posture, `Audit shield` check names + unrestricted warning note)
-   - **Top RAM processes** & **Listening ports** (PID-resolved process names)
-   - **Daemon, Goals & Action Log** (live heartbeat, wake mic status, `Queue goal` form, goal queue with rubric score badges, recent `state/actions.jsonl`)
-   - **Memory Vault** (note CRUD, BM25-ranked search across notes/decisions/lessons, consolidated lessons)
+1. **Presence** — Cursor-tracking SVG mecha-cat visor (`#presence-orb`) + docked `44px` mini-ELORA with natural blinking and 8 reactive states (`offline`, `armed`, `listening`, `speaking`, `thinking`, `training`, `alert`, `idle`), `Wave` / `Test voice` / `SFX` strip, `Controls` popover, streaming multi-turn chat (`event === "tool"` live trace chips + `0–10` rubric score), saved sessions rail, `Tools` / `Stealth` / `Voice out` toggles, mic selector, file attach, and one-shot `Listen` button.
+2. **Senses** — Live PNG screen capture (`2560×1440` tested), click-to-act canvas (refused until flipped from **Locked** to **Armed**), **UI Elements** inspector (`desktop.ui_tree` + `desktop.click_element` with UIA `InvokePattern`/Toggle/SelectionItem priority, `WindowFromPoint` occlusion check, overlay-window noise filter, and non-LLM-disableable mouse-move override), app launch, text/key injection, and open-window focus controls.
+3. **Mind** — Live route matrix showing all 17 configured targets across 4 lanes ranked by real `memory/ledger.jsonl` reliability (`ok%`, `ok/total`, average latency), cooldown clear, and API key presence matrix.
+4. **Forge** — Approvals inbox, builds & deployments (`pack`/`deploy`/`rollback` with inline confirmation), and self-extension candidates.
+5. **Life Log** — Live unified event stream (`All`, `Actions`, `Goals`, `Defense`, `Heal`, `Supervisor`, `Wake`, `Deploys`), recurring schedules & watchers, connectors status, and zip + SHA-256 backups.
+6. **System** —
+   - **Voice & Audio Diagnostics + Voice Studio** — live mic peak meter, **`Offline STT (Vosk)`** browser `MediaRecorder` button (`POST /api/voice/transcribe`), 3-tier custom voice profiles (**`kokoro` offline 82M → `edge-tts` → `sapi-dsp`**) with pitch/warmth/presence/tempo sliders, Stop playback (`SND_PURGE`), and quiet-hours-gated autonomous speech.
+   - **Autonomous Self-Training Lab** — detects real failing origins & degraded routes, triggers async A/B benchmarks (`202` + `409` lock), promotes lessons **only when held-out `delta >= 0`**, and renders 3 live SVG evolution charts (`RAM headroom`, `Episode outcomes`, `Training delta` unlocked at `3+` runs).
+   - **ELORA anatomy**, **Resources & defense** (RAM, `C:`/`D:` free space, Defender/firewall posture, `Audit shield`), **Top RAM processes**, **Listening ports**, **Daemon, Goals & Action Log**, and **Memory Vault** (note CRUD + BM25 search + consolidated lessons).
 
 ---
 
@@ -77,6 +80,7 @@ elora/
   perception.py          Continuous host/queue observer → state/perception.jsonl + bounded state/reflections.md
   learning.py            Goal episode log (state/episodes.jsonl) → consolidated memory/lessons.json
   benchmark.py           A/B learning benchmark comparing baseline vs lesson-injected probes
+  trainer.py             Autonomous weakness detector + async regression-gated A/B self-training loop
   memory.py              Bounded recall + Memory Vault CRUD + BM25 search_vault
   skills.py              Loads owner playbooks from memory/skills/*.md into prompts
   self_extension.py      Propose → sandbox test → integrate → rollback candidate tools
@@ -86,14 +90,16 @@ elora/
   supervisor.py          Watchdog process that relaunches a dead/stale daemon (120s heartbeat threshold)
   service.py             Windows logon service installer (hidden elora-daemon.vbs in Startup; optional Task Scheduler)
   voice.py               Windows SAPI TTS (SpVoice) + in-process STT (SpInprocRecognizer) + saved input mic
+  voice_studio.py        3-tier Voice Studio (kokoro 82M → edge-tts → sapi-dsp) + ffmpeg DSP + quiet-hours autonomous speech
+  offline_stt.py         Isolated subprocess Vosk offline STT wrapper (returns RAM immediately after transcription)
   wake.py                Continuous wake-word listener ("elora" → durable voice goal) + active device heartbeat
   observatory.py         Read-only Windows RAM/disk/process/listener/Defender/firewall probe
   defense.py             Read-only self & host security audit (6 checks; appends state/defense.jsonl)
-  server.py              Hardened loopback HTTP server (token + Host + Origin checks, strict CSP)
+  server.py              Hardened loopback HTTP server (token + Host + Origin checks, strict CSP, /api/pulse, /api/evolution)
   chats.py               Persistent saved chat history under memory/chats/
   hands/                 22 lazy-loaded tools in 7 groups
 ui/                      Static HTML/CSS/JS frontend + self-hosted fonts (no build step)
-tests/                   311 unittest cases (2 skipped)
+tests/                   334 unittest cases (2 skipped)
 ```
 
 ### Registered Hands (22 tools / 7 groups)
@@ -180,8 +186,15 @@ All `/api/*` endpoints require `X-Elora-Client: ui` and the per-launch `X-Elora-
 | `GET` | `/api/windows` | List open desktop windows |
 | `POST` | `/api/screen` / `GET /api/screen/latest` | Capture and fetch latest desktop PNG |
 | `POST` | `/api/action` | Execute a gated desktop action (requires Armed UI toggle) |
+| `GET` | `/api/pulse` | Fast zero-PowerShell vitals & state snapshot (2s TTL/mtime cache) |
+| `GET` | `/api/evolution` | Real SVG chart series from `perception.jsonl`, `episodes.jsonl`, `training_runs.jsonl` |
+| `GET` | `/api/training` | Self-training status, detected weaknesses, run history, and async `running` lock state |
+| `POST` | `/api/training/run`, `/api/training/toggle` | Trigger async A/B training cycle (`202` / `409` lock) or toggle scheduled auto-train |
 | `GET` | `/api/voice/status` | TTS voices, STT input devices, saved preferred device |
-| `POST` | `/api/voice/speak`, `/api/voice/listen`, `/api/voice/device` | Speak text, one-shot listen (`no_speech` returns `200`), set preferred mic |
+| `GET` | `/api/voice/studio` | Custom voice profiles, active profile, autonomy settings, detected engines (`kokoro`, `edge_tts`, `sapi`, `ffmpeg_dsp`, `vosk_stt`) |
+| `POST` | `/api/voice/studio/save`, `/select`, `/delete`, `/autonomy`, `/render`, `/stop` | Manage, synthesize (async playback), stop (`SND_PURGE`), and gate autonomous speech |
+| `POST` | `/api/voice/transcribe` | Authenticated base64 audio upload (≤4 MB decoded) transcribed offline via Vosk |
+| `POST` | `/api/voice/speak`, `/api/voice/listen`, `/api/voice/device`, `/api/voice/level`, `/api/voice/tts` | Speak text, one-shot SAPI listen (`no_speech` returns `200`), set mic, meter level, save SAPI voice |
 | `POST` | `/api/shutdown` | Kill switch — stops the loopback web server |
 
 ---
@@ -219,4 +232,4 @@ All `/api/*` endpoints require `X-Elora-Client: ui` and the per-launch `X-Elora-
 python -B -m unittest discover -s tests -v
 ```
 
-Latest verified run: **`311` tests OK (`2` skipped)** on Python 3.14 (Windows). See [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md) for the slice-by-slice progress log and completion gate.
+Latest verified run: **`334` tests OK (`2` skipped)** on Python 3.14 (Windows), plus `node --check ui/app.js` and live Playwright checks across desktop (`1440×900`) and mobile (`390×844`). Static security scan (`GuardrailScan`): **`88/100 (B)`** across 51 source files (only finding: the intentionally approval-gated `elora/hands/shell.py:68`). See [docs/ELORA-GOD-GOAL.md](docs/ELORA-GOD-GOAL.md) for the slice-by-slice progress log and completion gate.
