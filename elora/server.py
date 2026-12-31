@@ -505,6 +505,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/voice/studio/autonomy",
             "/api/voice/studio/render",
             "/api/voice/studio/stop",
+            "/api/voice/transcribe",
             "/api/training/toggle",
             "/api/training/run",
             "/api/goals",
@@ -623,6 +624,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/voice/studio/autonomy": self._handle_voice_studio_autonomy,
             "/api/voice/studio/render": self._handle_voice_studio_render,
             "/api/voice/studio/stop": self._handle_voice_studio_stop,
+            "/api/voice/transcribe": self._handle_voice_transcribe,
             "/api/training/toggle": self._handle_training_toggle,
             "/api/training/run": self._handle_training_run,
         }
@@ -1189,6 +1191,72 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_voice_studio_stop(self) -> None:
         res = voice_studio.stop_speaking()
+        self._send_json(200 if res.get("ok") else 400, res)
+
+    def _handle_voice_transcribe(self) -> None:
+        """Transcribe uploaded base64 audio offline via Vosk (loopback + token gated)."""
+        import base64
+        import binascii
+        import tempfile
+        from elora import offline_stt
+
+        if self.headers.get_all("Transfer-Encoding"):
+            self._send_json(400, {"ok": False, "error_code": "bad_request"})
+            return
+        lengths = self.headers.get_all("Content-Length") or []
+        if len(lengths) != 1:
+            self._send_json(400, {"ok": False, "error_code": "bad_request"})
+            return
+        try:
+            length = int(lengths[0])
+        except ValueError:
+            self._send_json(400, {"ok": False, "error_code": "bad_request"})
+            return
+        max_json = 5_600_000
+        if length <= 0:
+            self._send_json(400, {"ok": False, "error_code": "empty_body"})
+            return
+        if length > max_json:
+            self._send_json(413, {"ok": False, "error_code": "payload_too_large"})
+            return
+        try:
+            raw = self.rfile.read(length)
+        except (TimeoutError, OSError):
+            self._send_json(400, {"ok": False, "error_code": "bad_request"})
+            return
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error_code": "invalid_json"})
+            return
+        if not isinstance(data, dict):
+            self._send_json(400, {"ok": False, "error_code": "invalid_payload"})
+            return
+        b64 = str(data.get("audio_b64") or "").strip()
+        if not b64:
+            self._send_json(400, {"ok": False, "error_code": "missing_audio"})
+            return
+        if "," in b64 and b64.startswith("data:"):
+            b64 = b64.split(",", 1)[1].strip()
+        ext = str(data.get("ext") or "wav").strip().lower().lstrip(".")
+        if ext not in ("wav", "webm", "ogg", "mp3", "m4a"):
+            ext = "wav"
+        try:
+            audio_bytes = base64.b64decode(b64, validate=True)
+        except (binascii.Error, ValueError):
+            self._send_json(400, {"ok": False, "error_code": "invalid_base64"})
+            return
+        if len(audio_bytes) < 44:
+            self._send_json(400, {"ok": False, "error_code": "audio_too_short"})
+            return
+        if len(audio_bytes) > 4_000_000:
+            self._send_json(413, {"ok": False, "error_code": "audio_too_large"})
+            return
+
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / f"upload.{ext}"
+            src.write_bytes(audio_bytes)
+            res = offline_stt.transcribe_wav(src)
         self._send_json(200 if res.get("ok") else 400, res)
 
     def _build_pulse_snapshot(self) -> dict[str, Any]:
