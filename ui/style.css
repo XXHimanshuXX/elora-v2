@@ -17,50 +17,53 @@
 }
 :root {
   color-scheme: dark;
-  accent-color: #57bfa0;
+  accent-color: #3ce6b5;
 
-  --bg: #121518;
-  --rail: #0d1013;
-  --surface: #181c21;
-  --surface-2: #1f242a;
-  --surface-3: #252b33;
-  --inset: #0f1216;
+  --bg: #0e1116;
+  --rail: #090b0f;
+  --surface: #151921;
+  --surface-2: #1c222d;
+  --surface-3: #242b39;
+  --inset: #0b0e13;
 
-  --line: rgba(237, 234, 227, 0.09);
-  --line-strong: rgba(237, 234, 227, 0.16);
+  --line: rgba(243, 241, 234, 0.11);
+  --line-strong: rgba(243, 241, 234, 0.22);
 
-  --text: #edeae3;
-  --soft: #bdb8ad;
-  --dim: #8f8a80;
+  --text: #f3f1ea;
+  --soft: #c7c3b8;
+  --dim: #928f85;
 
-  --accent: #57bfa0;
-  --accent-bright: #6fcdb1;
-  --accent-ink: #071913;
-  --accent-soft: rgba(87, 191, 160, 0.12);
-  --accent-line: rgba(87, 191, 160, 0.38);
+  --accent: #3ce6b5;
+  --accent-bright: #6cf0c9;
+  --accent-ink: #061812;
+  --accent-soft: rgba(60, 230, 181, 0.14);
+  --accent-line: rgba(60, 230, 181, 0.48);
 
-  --warn: #d6aa5e;
-  --warn-soft: rgba(214, 170, 94, 0.12);
-  --warn-line: rgba(214, 170, 94, 0.38);
+  --warn: #ff9e2c;
+  --warn-soft: rgba(255, 158, 44, 0.14);
+  --warn-line: rgba(255, 158, 44, 0.5);
 
-  --err: #e05b57;
-  --err-soft: rgba(224, 91, 87, 0.12);
-  --err-line: rgba(224, 91, 87, 0.42);
+  --err: #ff4d5a;
+  --err-soft: rgba(255, 77, 90, 0.14);
+  --err-line: rgba(255, 77, 90, 0.52);
 
-  --ok: #57bfa0;
-  --ok-soft: rgba(87, 191, 160, 0.12);
-  --ok-line: rgba(87, 191, 160, 0.36);
+  --ok: #3ce6b5;
+  --ok-soft: rgba(60, 230, 181, 0.14);
+  --ok-line: rgba(60, 230, 181, 0.44);
 
-  --chalk: #f0eee9;
-  --focus: #6fcdb1;
+  --chalk: #ffffff;
+  --focus: #6cf0c9;
+  --ink-shadow: rgba(0, 0, 0, 0.72);
 
   --font: "Manrope", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "Geist Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
   --display: "Manrope", ui-sans-serif, system-ui, sans-serif;
 
-  --radius-lg: 16px;
-  --radius-md: 12px;
-  --radius-sm: 10px;
+  --radius-lg: 14px;
+  --radius-md: 10px;
+  --radius-sm: 8px;
+  --beat: 500ms;
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --ease: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
@@ -2998,23 +3001,31 @@ select option {
 }
 
 .view-tab.is-active {
-  background: var(--accent-soft);
-  border-color: var(--accent-line);
-  color: var(--accent-bright);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  transform: skewX(-5deg);
+  box-shadow: 3px 3px 0 var(--ink-shadow);
+}
+
+.view-tab.is-active .tab-icon,
+.view-tab.is-active .tab-label {
+  transform: skewX(5deg);
+  color: var(--accent-ink);
 }
 
 .view-tab.is-active .tab-icon {
-  stroke: var(--accent-bright);
+  stroke: var(--accent-ink);
 }
 
-/* Flat solid surfaces — no fake-glass gradients */
+/* Flat cel-panel surfaces — crisp ink border, no muddy blur */
 .plate {
   background: var(--surface);
   border-color: var(--line);
   box-shadow: none;
 }
 
-/* Tactile press feedback */
+/* Tactile press feedback with spring snap */
 .btn-quiet,
 .btn-subtle,
 .btn-primary,
@@ -3026,7 +3037,7 @@ select option {
 .model-card,
 .history-item,
 .controls-summary,
-.presence-orb-wrap,
+.mood-btn,
 .presence-mini-dial,
 .whisper-link {
   transition:
@@ -3034,7 +3045,7 @@ select option {
     border-color var(--dur-ui) var(--ease-out),
     color var(--dur-ui) var(--ease-out),
     opacity var(--dur-ui) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
+    transform 180ms var(--spring);
 }
 
 .btn-quiet:active:not(:disabled),
@@ -3048,10 +3059,28 @@ select option {
 .model-card:active:not(:disabled),
 .history-item:active,
 .controls-summary:active,
-.presence-orb-wrap:active,
+.mood-btn:active:not(:disabled),
 .presence-mini-dial:active,
 .whisper-link:active {
-  transform: scale(0.97);
+  transform: scale(0.95);
+}
+
+/* Persona 5 slanted energy on primary CTAs with hard comic offset shadow */
+.btn-send,
+#training-run-btn {
+  transform: skewX(-5deg);
+  box-shadow: 3px 3px 0 var(--ink-shadow);
+}
+
+.btn-send > *,
+#training-run-btn > * {
+  transform: skewX(5deg);
+}
+
+.btn-send:active:not(:disabled),
+#training-run-btn:active:not(:disabled) {
+  transform: skewX(-5deg) translate(2px, 2px) scale(0.98);
+  box-shadow: 1px 1px 0 var(--ink-shadow);
 }
 
 /* Controls popover tucked inside .deck-toolbar */
@@ -3116,119 +3145,268 @@ select option {
   border-top: 1px solid var(--line);
 }
 
-/* Docked 32px mini-dial (1 animated primitive max!) */
+/* Docked 44px cursor-tracking mini-ELORA inside .deck-toolbar */
 .presence-mini-dial {
   position: relative;
-  flex: 0 0 32px;
-  width: 32px;
-  height: 32px;
+  flex: 0 0 0;
+  width: 0;
+  height: 44px;
   padding: 0;
   border: none;
-  border-radius: 50%;
+  border-radius: 10px;
   background: transparent;
   cursor: pointer;
   display: inline-grid;
   place-items: center;
   opacity: 0;
-  transform: translateY(-4px);
+  transform: translateY(-6px) scale(0.75);
   pointer-events: none;
-  width: 0;
-  flex-basis: 0;
   margin-right: -8px;
   overflow: hidden;
+  transition:
+    width 220ms var(--spring),
+    flex-basis 220ms var(--spring),
+    opacity 180ms var(--ease-out),
+    transform 260ms var(--spring);
 }
 
 .deck-panel.is-chatting .presence-mini-dial {
-  width: 32px;
-  flex-basis: 32px;
+  width: 44px;
+  flex-basis: 44px;
   margin-right: 0;
   opacity: 1;
-  transform: translateY(0);
+  transform: translateY(0) scale(1);
   pointer-events: auto;
   overflow: visible;
 }
 
-.mini-dial-svg {
-  width: 32px;
-  height: 32px;
+.mini-face-svg {
+  width: 44px;
+  height: 44px;
   overflow: visible;
 }
 
-.mini-dial-track {
-  fill: none;
-  stroke: var(--line-strong);
+.mini-ear {
+  fill: var(--surface-3);
+  stroke: var(--text);
   stroke-width: 1.5;
+  stroke-linejoin: round;
 }
 
-.mini-dial-active {
+.mini-shell-shadow {
+  fill: var(--ink-shadow);
+}
+
+.mini-shell {
+  fill: var(--surface-2);
+  stroke: var(--text);
+  stroke-width: 1.7;
+}
+
+.mini-visor {
+  fill: #090c11;
+}
+
+.mini-iris {
   fill: var(--accent);
-  stroke: none;
+}
+
+.mini-spark {
+  fill: var(--chalk);
+}
+
+.mini-lid {
+  fill: #090c11;
   transform-box: fill-box;
-  transform-origin: center;
+  transform-origin: top center;
+  transform: scaleY(0);
+  transition: transform 90ms ease-out;
 }
 
-.presence-mini-dial.is-idle .mini-dial-active {
-  fill: var(--accent);
-  animation: mini-idle-breath 5.2s var(--ease-breath) infinite;
+.presence-mini-dial.is-blinking .mini-lid {
+  transform: scaleY(1);
 }
 
-.presence-mini-dial.is-offline .mini-dial-active {
-  fill: var(--dim);
-  opacity: 0.42;
-  animation: none;
-}
-
-.presence-mini-dial.is-armed .mini-dial-active {
-  fill: var(--err);
-  animation: mini-armed-latch 2.2s var(--ease-breath) infinite;
-}
-
-.presence-mini-dial.is-listening .mini-dial-active {
-  fill: var(--warn);
-  animation: mini-listen-pulse 1.3s var(--ease-out) infinite;
-}
-
-.presence-mini-dial.is-speaking .mini-dial-active {
-  fill: var(--accent);
-  animation: mini-speak-pulse 840ms var(--ease-in-out) infinite;
-}
-
-.presence-mini-dial.is-thinking .mini-dial-active {
+.mini-eye-arc,
+.mini-eye-sleep {
+  display: none;
   fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mini-mouth {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.presence-mini-dial.is-speaking .mini-eye-open,
+.presence-mini-dial.is-offline .mini-eye-open {
+  display: none;
+}
+
+.presence-mini-dial.is-speaking .mini-eye-arc {
+  display: inline;
+  stroke: var(--accent);
+}
+
+.presence-mini-dial.is-offline .mini-eye-sleep {
+  display: inline;
+  stroke: var(--dim);
+}
+
+.presence-mini-dial.is-offline .mini-face-svg {
+  opacity: 0.6;
+}
+
+.presence-mini-dial.is-offline .mini-mouth {
+  stroke: var(--dim);
+}
+
+.presence-mini-dial.is-listening .mini-iris,
+.presence-mini-dial.is-training .mini-iris,
+.presence-mini-dial.is-alert .mini-iris {
+  fill: var(--warn);
+}
+
+.presence-mini-dial.is-listening .mini-mouth,
+.presence-mini-dial.is-training .mini-mouth,
+.presence-mini-dial.is-alert .mini-mouth {
+  stroke: var(--warn);
+}
+
+.presence-mini-dial.is-thinking .mini-iris {
+  fill: var(--chalk);
+}
+
+.presence-mini-dial.is-thinking .mini-mouth {
   stroke: var(--chalk);
-  stroke-width: 2;
-  stroke-dasharray: 18 58;
-  animation: orb-spin 1.1s linear infinite;
 }
 
-.presence-mini-dial.is-training .mini-dial-active {
-  fill: none;
-  stroke: var(--soft);
-  stroke-width: 2;
-  stroke-dasharray: 14 62;
-  animation: orb-spin 3.2s steps(24) infinite;
+.presence-mini-dial.is-armed .mini-shell {
+  stroke: var(--err);
 }
 
-.presence-mini-dial.is-alert .mini-dial-active {
-  fill: var(--warn);
-  animation: none;
+.presence-mini-dial.is-armed .mini-iris {
+  fill: var(--err);
 }
 
-.presence-mini-dial.is-kicking .mini-dial-svg {
-  animation: dial-kick 220ms var(--ease-out) 1;
+.presence-mini-dial.is-armed .mini-mouth {
+  stroke: var(--err);
 }
 
-/* Living Presence Stage (asymmetric 2-zone + 4-row hairline ledger) */
+.presence-mini-dial.is-hopping .mini-face-svg,
+.presence-mini-dial.is-kicking .mini-face-svg {
+  animation: core-hop 360ms var(--spring) 1;
+}
+
+/* ---------- Manga × NERV Presence Stage ---------- */
 .presence-stage {
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 28px;
-  max-width: 860px;
+  gap: 24px;
+  max-width: 920px;
   width: 100%;
   margin: auto;
-  padding: 28px 24px 22px;
-  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+  padding: 28px 28px 24px;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background-image:
+    radial-gradient(rgba(243, 241, 234, 0.055) 1px, transparent 1px),
+    radial-gradient(rgba(60, 230, 181, 0.05) 1px, transparent 1px);
+  background-size: 12px 12px, 24px 24px;
+  background-position: 0 0, 6px 6px;
+  border: 1px solid var(--line);
+  transition: opacity 180ms var(--ease-out), border-color 180ms var(--ease-out);
+}
+
+/* NERV diagonal caution-stripe hazard frame ONLY when armed */
+.presence-stage.is-armed {
+  border: 3px solid transparent;
+  background:
+    linear-gradient(var(--surface), var(--surface)) padding-box,
+    repeating-linear-gradient(
+      -45deg,
+      var(--err) 0px,
+      var(--err) 10px,
+      #141012 10px,
+      #141012 20px
+    ) border-box;
+  background-clip: padding-box, border-box;
+}
+
+/* Bursting radial SVG manga speed-lines */
+.manga-speedlines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(1.06);
+  transition: opacity 200ms var(--ease-out), transform 240ms var(--spring);
+  z-index: 0;
+}
+
+.speedlines-ring polygon {
+  fill: rgba(243, 241, 234, 0.055);
+}
+
+.presence-stage.is-thinking .manga-speedlines {
+  opacity: 0.9;
+  transform: scale(1);
+  animation: speedline-flicker 180ms steps(2) infinite;
+}
+
+.presence-stage.is-speaking .manga-speedlines {
+  opacity: 0.72;
+  transform: scale(1);
+}
+
+.presence-stage.is-speaking .speedlines-ring polygon {
+  fill: rgba(60, 230, 181, 0.085);
+}
+
+.presence-stage.is-training .manga-speedlines {
+  opacity: 0.92;
+  transform: scale(1);
+  animation: speedline-flicker 240ms steps(2) infinite;
+}
+
+.presence-stage.is-training .speedlines-ring polygon {
+  fill: rgba(255, 158, 44, 0.09);
+}
+
+.presence-stage.is-alert .manga-speedlines {
+  opacity: 0.6;
+  transform: scale(1);
+}
+
+.presence-stage.is-alert .speedlines-ring polygon {
+  fill: rgba(255, 158, 44, 0.08);
+}
+
+.presence-stage.is-armed .manga-speedlines {
+  opacity: 0.95;
+  transform: scale(1);
+  animation: speedline-flicker 160ms steps(2) infinite;
+}
+
+.presence-stage.is-armed .speedlines-ring polygon {
+  fill: rgba(255, 77, 90, 0.11);
+}
+
+.presence-top,
+.vitals-strip,
+.mood-strip {
+  position: relative;
+  z-index: 1;
 }
 
 .deck-panel.is-chatting .presence-stage {
@@ -3241,15 +3419,23 @@ select option {
   gap: 32px;
 }
 
-/* Unboxed Aperture Core button */
+.presence-mascot-slot {
+  position: relative;
+  flex: 0 0 212px;
+  width: 212px;
+  height: 212px;
+  display: grid;
+  place-items: center;
+}
+
+/* Expressive Anime Companion Button */
 .presence-orb-wrap {
   position: relative;
-  flex: 0 0 184px;
-  width: 184px;
-  height: 184px;
+  width: 212px;
+  height: 212px;
   padding: 0;
   border: none;
-  border-radius: 50%;
+  border-radius: 28px;
   background: transparent;
   cursor: pointer;
   display: grid;
@@ -3267,176 +3453,774 @@ select option {
   overflow: visible;
 }
 
-.orb-bezel {
-  fill: none;
-  stroke: var(--line-strong);
-  stroke-width: 1;
-}
-
-.orb-ticks {
+/* NERV Reticle & Brackets */
+.elora-reticle {
   transform-box: view-box;
-  transform-origin: 110px 110px;
+  transform-origin: 130px 130px;
 }
 
-.orb-ticks line {
-  stroke: var(--line-strong);
-  stroke-width: 1.4;
-  stroke-linecap: round;
-}
-
-.orb-ring {
-  fill: none;
-  transform-box: view-box;
-  transform-origin: 110px 110px;
-}
-
-.orb-ring-mid {
-  stroke: transparent;
-  stroke-width: 1.6;
-  stroke-dasharray: 56 409;
-  stroke-linecap: round;
-}
-
-.orb-ring-wave {
-  stroke: transparent;
-  stroke-width: 1.6;
-  stroke-dasharray: 42 297;
-  stroke-linecap: round;
-}
-
-.orb-ripple {
-  fill: none;
-  stroke: var(--warn);
-  stroke-width: 1.4;
-  opacity: 0;
-  transform-box: view-box;
-  transform-origin: 110px 110px;
-}
-
-.orb-meniscus-ring {
+.reticle-ring {
   fill: none;
   stroke: var(--line);
-  stroke-width: 1;
+  stroke-width: 1.2;
+  stroke-dasharray: 6 6;
 }
 
-.orb-core {
-  fill: var(--accent);
+.reticle-arc {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 2.5;
+  stroke-dasharray: 76 565;
+  stroke-linecap: butt;
+}
+
+.reticle-tick {
+  stroke: var(--line-strong);
+  stroke-width: 1.6;
+}
+
+.elora-brackets path {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 2.2;
+  stroke-linecap: square;
+}
+
+/* Sound arcs (listening) */
+.elora-sound-waves {
+  opacity: 0;
+}
+
+.sound-arc {
+  fill: none;
+  stroke: var(--warn);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
+
+/* Head shell & twin mecha-cat ears */
+.elora-head {
   transform-box: view-box;
-  transform-origin: 110px 110px;
+  transform-origin: 130px 132px;
 }
 
-/* Single-winner state precedence on Aperture Core */
-.presence-orb-wrap.is-idle .orb-ticks {
-  animation: orb-spin 36s linear infinite;
+.elora-ear {
+  transform-box: fill-box;
+  transform-origin: center bottom;
 }
 
-.presence-orb-wrap.is-idle .orb-core {
+.ear-shadow,
+.head-shadow {
+  fill: var(--ink-shadow);
+}
+
+.ear-shell {
+  fill: var(--surface-3);
+  stroke: var(--text);
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+
+.ear-inner {
   fill: var(--accent);
-  animation: orb-idle-breath 5.2s var(--ease-breath) infinite;
 }
 
-.presence-orb-wrap.is-offline .orb-ticks,
-.presence-orb-wrap.is-offline .orb-ring-mid,
-.presence-orb-wrap.is-offline .orb-ring-wave,
-.presence-orb-wrap.is-offline .orb-core {
-  animation-play-state: paused;
+.head-shell {
+  fill: var(--surface-2);
+  stroke: var(--text);
+  stroke-width: 3.4;
 }
 
-.presence-orb-wrap.is-offline .presence-orb-svg {
-  opacity: 0.42;
+.head-crest {
+  fill: var(--accent);
+  stroke: var(--ink-shadow);
+  stroke-width: 2;
+  stroke-linejoin: round;
 }
 
-.presence-orb-wrap.is-offline .orb-core {
+.head-bolt {
   fill: var(--dim);
 }
 
-.presence-orb-wrap.is-armed .orb-bezel,
-.presence-orb-wrap.is-armed .orb-meniscus-ring {
-  stroke: var(--err);
-  animation: orb-armed-latch 2.2s var(--ease-breath) infinite;
+.visor-glass {
+  fill: #080b10;
+  stroke: rgba(243, 241, 234, 0.14);
+  stroke-width: 1.4;
 }
 
-.presence-orb-wrap.is-armed .orb-ticks line {
-  stroke: var(--err-line);
+.visor-sheen {
+  fill: rgba(255, 255, 255, 0.055);
 }
 
-.presence-orb-wrap.is-armed .orb-core {
-  fill: var(--err);
+/* Brows */
+.brow {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3.6;
+  stroke-linecap: round;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 200ms var(--spring), stroke 160ms var(--ease-out);
 }
 
-.presence-orb-wrap.is-listening .orb-ripple {
-  animation: orb-listen-ripple 1.3s var(--ease-out) infinite;
+/* Anime eyes */
+.eye-socket {
+  fill: rgba(60, 230, 181, 0.08);
 }
 
-.presence-orb-wrap.is-listening .orb-core {
-  fill: var(--warn);
-}
-
-.presence-orb-wrap.is-listening .orb-ticks line {
-  stroke: var(--warn-line);
-}
-
-.presence-orb-wrap.is-speaking .orb-core {
+.eye-iris {
   fill: var(--accent);
-  animation: orb-speak-pulse 840ms var(--ease-in-out) infinite;
+  transition: fill 160ms var(--ease-out);
 }
 
-.presence-orb-wrap.is-speaking .orb-meniscus-ring {
-  stroke: var(--accent-line);
+.eye-core {
+  fill: #08231b;
 }
 
-.presence-orb-wrap.is-thinking .orb-ring-mid {
-  stroke: var(--chalk);
-  animation: orb-spin 1.1s linear infinite;
-}
-
-.presence-orb-wrap.is-thinking .orb-core {
+.eye-spark-lg,
+.eye-spark-sm {
   fill: var(--chalk);
 }
 
-.presence-orb-wrap.is-training .orb-ring-wave {
-  stroke: var(--soft);
-  animation: orb-spin 3.2s steps(24) infinite;
+.eye-crosshair {
+  display: none;
+  stroke: var(--chalk);
+  stroke-width: 1.5;
 }
 
-.presence-orb-wrap.is-training .orb-core {
-  fill: var(--soft);
+.eye-lid {
+  fill: #080b10;
+  transform-box: fill-box;
+  transform-origin: top center;
+  transform: scaleY(0);
+  transition: transform 85ms ease-out;
 }
 
-.presence-orb-wrap.is-alert .orb-ring-mid {
+.presence-orb-wrap.is-blinking .eye-lid {
+  transform: scaleY(1);
+}
+
+.eye-happy-arc,
+.eye-sleep-arc,
+.eye-wink-r {
+  display: none;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 4.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.eye-wink-r {
+  stroke: var(--accent-bright);
+}
+
+/* Cheeks */
+.elora-cheeks {
+  opacity: 0;
+  stroke: var(--err);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  transition: opacity 180ms var(--ease-out);
+}
+
+/* Mouth variants */
+.mouth-calm,
+.mouth-happy,
+.mouth-flat,
+.mouth-o,
+.mouth-speak-bars {
+  display: none;
+}
+
+.mouth-calm,
+.mouth-happy,
+.mouth-flat {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mouth-o {
+  fill: none;
   stroke: var(--warn);
-  opacity: 1;
+  stroke-width: 2.6;
 }
 
-.presence-orb-wrap.is-alert .orb-core {
+.sbar {
+  fill: var(--accent);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* Default calm mouth */
+.presence-orb-wrap.is-idle .mouth-calm {
+  display: inline;
+}
+
+/* Pop glyphs */
+.glyph-alert,
+.glyph-speak,
+.glyph-train,
+.glyph-sleep {
+  display: none;
+}
+
+.glyph-bang-bg,
+.glyph-bang-dot {
+  fill: var(--warn);
+  stroke: #0e1116;
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+
+.glyph-note {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.glyph-note-head {
+  fill: var(--accent);
+}
+
+.glyph-spark {
+  fill: var(--warn);
+  stroke: #0e1116;
+  stroke-width: 2;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.sleep-z {
+  fill: var(--dim);
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 20px;
+}
+
+/* ---------- 8 Living State Expressions ---------- */
+
+/* IDLE */
+.presence-orb-wrap.is-idle .elora-head {
+  animation: mascot-bob 3.6s var(--ease-breath) infinite;
+}
+
+.presence-orb-wrap.is-idle .elora-reticle {
+  animation: orb-spin 42s linear infinite;
+}
+
+.presence-orb-wrap.is-idle .reticle-arc {
+  stroke: rgba(60, 230, 181, 0.45);
+}
+
+/* LISTENING */
+.presence-orb-wrap.is-listening .brow-l {
+  transform: translateY(-6px) rotate(-6deg);
+  stroke: var(--warn);
+}
+
+.presence-orb-wrap.is-listening .brow-r {
+  transform: translateY(-6px) rotate(6deg);
+  stroke: var(--warn);
+}
+
+.presence-orb-wrap.is-listening .eye-iris {
   fill: var(--warn);
 }
 
-.presence-orb-wrap.is-kicking .presence-orb-svg {
-  animation: dial-kick 220ms var(--ease-out) 1;
+.presence-orb-wrap.is-listening .eye-core {
+  fill: #241404;
 }
 
-.presence-orb-wrap.is-promoted .orb-meniscus-ring {
-  animation: orb-promoted-flash 280ms var(--ease-out) 1;
+.presence-orb-wrap.is-listening .ear-inner,
+.presence-orb-wrap.is-listening .head-crest {
+  fill: var(--warn);
+}
+
+.presence-orb-wrap.is-listening .mouth-o {
+  display: inline;
+}
+
+.presence-orb-wrap.is-listening .elora-brackets path {
+  stroke: var(--warn);
+}
+
+.presence-orb-wrap.is-listening .elora-sound-waves {
+  opacity: 1;
+}
+
+.presence-orb-wrap.is-listening .arc-l1,
+.presence-orb-wrap.is-listening .arc-r1 {
+  animation: sound-pulse var(--beat) var(--ease-out) infinite;
+}
+
+.presence-orb-wrap.is-listening .arc-l2,
+.presence-orb-wrap.is-listening .arc-r2 {
+  animation: sound-pulse var(--beat) var(--ease-out) 160ms infinite;
+}
+
+/* THINKING */
+.presence-orb-wrap.is-thinking .elora-reticle {
+  animation: orb-spin 1.4s steps(12) infinite;
+}
+
+.presence-orb-wrap.is-thinking .reticle-arc {
+  stroke: var(--chalk);
+}
+
+.presence-orb-wrap.is-thinking .elora-brackets path {
+  stroke: var(--chalk);
+}
+
+.presence-orb-wrap.is-thinking .brow-l {
+  transform: translateY(4px) rotate(9deg);
+  stroke: var(--chalk);
+}
+
+.presence-orb-wrap.is-thinking .brow-r {
+  transform: translateY(4px) rotate(-9deg);
+  stroke: var(--chalk);
+}
+
+.presence-orb-wrap.is-thinking .eye-iris {
+  fill: var(--chalk);
+}
+
+.presence-orb-wrap.is-thinking .eye-core {
+  fill: #121518;
+}
+
+.presence-orb-wrap.is-thinking .eye-pupils {
+  animation: think-scan 1.6s var(--ease-in-out) infinite;
+}
+
+.presence-orb-wrap.is-thinking .mouth-flat {
+  display: inline;
+  stroke: var(--chalk);
+}
+
+/* SPEAKING */
+.presence-orb-wrap.is-speaking .eye-open {
+  display: none;
+}
+
+.presence-orb-wrap.is-speaking .eye-happy-arc {
+  display: inline;
+}
+
+.presence-orb-wrap.is-speaking .elora-cheeks {
+  opacity: 0.85;
+}
+
+.presence-orb-wrap.is-speaking .mouth-speak-bars {
+  display: inline;
+}
+
+.presence-orb-wrap.is-speaking .sbar-1 {
+  animation: speak-bar 420ms var(--ease-in-out) infinite;
+}
+
+.presence-orb-wrap.is-speaking .sbar-2 {
+  animation: speak-bar 360ms var(--ease-in-out) 80ms infinite;
+}
+
+.presence-orb-wrap.is-speaking .sbar-3 {
+  animation: speak-bar 320ms var(--ease-in-out) 40ms infinite;
+}
+
+.presence-orb-wrap.is-speaking .sbar-4 {
+  animation: speak-bar 380ms var(--ease-in-out) 120ms infinite;
+}
+
+.presence-orb-wrap.is-speaking .sbar-5 {
+  animation: speak-bar 440ms var(--ease-in-out) 60ms infinite;
+}
+
+.presence-orb-wrap.is-speaking .glyph-speak {
+  display: inline;
+  animation: glyph-float 900ms var(--ease-breath) infinite;
+}
+
+.presence-orb-wrap.is-speaking .elora-head {
+  animation: mascot-bob 840ms var(--ease-in-out) infinite;
+}
+
+/* TRAINING */
+.presence-orb-wrap.is-training .elora-reticle {
+  animation: orb-spin 2.2s steps(24) infinite;
+}
+
+.presence-orb-wrap.is-training .reticle-arc {
+  stroke: var(--warn);
+}
+
+.presence-orb-wrap.is-training .brow-l {
+  transform: translateY(3px) rotate(14deg);
+  stroke: var(--warn);
+}
+
+.presence-orb-wrap.is-training .brow-r {
+  transform: translateY(3px) rotate(-14deg);
+  stroke: var(--warn);
+}
+
+.presence-orb-wrap.is-training .eye-iris {
+  fill: var(--warn);
+}
+
+.presence-orb-wrap.is-training .ear-inner,
+.presence-orb-wrap.is-training .head-crest {
+  fill: var(--warn);
+}
+
+.presence-orb-wrap.is-training .mouth-happy {
+  display: inline;
+  stroke: var(--warn);
+}
+
+.presence-orb-wrap.is-training .glyph-train {
+  display: inline;
+}
+
+.presence-orb-wrap.is-training .s1 {
+  animation: spark-pop 900ms var(--spring) infinite;
+}
+
+.presence-orb-wrap.is-training .s2 {
+  animation: spark-pop 900ms var(--spring) 300ms infinite;
+}
+
+/* ALERT */
+.presence-orb-wrap.is-alert .brow-l {
+  transform: translateY(-7px) rotate(-8deg);
+  stroke: var(--warn);
+}
+
+.presence-orb-wrap.is-alert .brow-r {
+  transform: translateY(-7px) rotate(8deg);
+  stroke: var(--warn);
+}
+
+.presence-orb-wrap.is-alert .eye-iris {
+  fill: var(--warn);
+}
+
+.presence-orb-wrap.is-alert .mouth-o {
+  display: inline;
+}
+
+.presence-orb-wrap.is-alert .elora-brackets path {
+  stroke: var(--warn);
+}
+
+.presence-orb-wrap.is-alert .glyph-alert {
+  display: inline;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: bang-bounce 700ms var(--spring) infinite;
+}
+
+/* ARMED */
+.presence-orb-wrap.is-armed .head-shell,
+.presence-orb-wrap.is-armed .ear-shell {
+  stroke: var(--err);
+}
+
+.presence-orb-wrap.is-armed .ear-inner,
+.presence-orb-wrap.is-armed .head-crest {
+  fill: var(--err);
+}
+
+.presence-orb-wrap.is-armed .elora-brackets path {
+  stroke: var(--err);
+}
+
+.presence-orb-wrap.is-armed .reticle-arc {
+  stroke: var(--err);
+}
+
+.presence-orb-wrap.is-armed .elora-reticle {
+  animation: orb-spin 4s steps(16) infinite;
+}
+
+.presence-orb-wrap.is-armed .brow-l {
+  transform: translateY(4px) rotate(13deg);
+  stroke: var(--err);
+}
+
+.presence-orb-wrap.is-armed .brow-r {
+  transform: translateY(4px) rotate(-13deg);
+  stroke: var(--err);
+}
+
+.presence-orb-wrap.is-armed .eye-iris {
+  fill: var(--err);
+}
+
+.presence-orb-wrap.is-armed .eye-core {
+  fill: #24070a;
+}
+
+.presence-orb-wrap.is-armed .eye-crosshair {
+  display: inline;
+}
+
+.presence-orb-wrap.is-armed .mouth-flat {
+  display: inline;
+  stroke: var(--err);
+}
+
+/* OFFLINE */
+.presence-orb-wrap.is-offline .eye-open {
+  display: none;
+}
+
+.presence-orb-wrap.is-offline .eye-sleep-arc {
+  display: inline;
+  stroke: var(--dim);
+}
+
+.presence-orb-wrap.is-offline .brow {
+  stroke: var(--dim);
+}
+
+.presence-orb-wrap.is-offline .ear-inner,
+.presence-orb-wrap.is-offline .head-crest {
+  fill: var(--dim);
+}
+
+.presence-orb-wrap.is-offline .mouth-flat {
+  display: inline;
+  stroke: var(--dim);
+}
+
+.presence-orb-wrap.is-offline .glyph-sleep {
+  display: inline;
+}
+
+.presence-orb-wrap.is-offline .z1 {
+  animation: z-drift 2.4s ease-in-out infinite;
+}
+
+.presence-orb-wrap.is-offline .z2 {
+  animation: z-drift 2.4s ease-in-out 0.6s infinite;
+}
+
+.presence-orb-wrap.is-offline .z3 {
+  animation: z-drift 2.4s ease-in-out 1.2s infinite;
+}
+
+/* Playful wink / ear-twitch / hop / tool kick */
+.presence-orb-wrap.is-winking .eye-open .eye-pupils > *:nth-child(n+6),
+.presence-orb-wrap.is-winking .eye-open .eye-lid-r {
+  opacity: 0;
+}
+
+.presence-orb-wrap.is-winking .eye-wink-r {
+  display: inline;
+}
+
+.presence-orb-wrap.is-winking .elora-cheeks {
+  opacity: 0.9;
+}
+
+.presence-orb-wrap.is-winking .mouth-calm,
+.presence-orb-wrap.is-winking .mouth-flat {
+  display: none;
+}
+
+.presence-orb-wrap.is-winking .mouth-happy {
+  display: inline;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .presence-orb-wrap:hover .elora-ear-l {
+    animation: ear-twitch-l 360ms var(--spring) 1;
+  }
+  .presence-orb-wrap:hover .elora-ear-r {
+    animation: ear-twitch-r 360ms var(--spring) 60ms 1;
+  }
+}
+
+.presence-orb-wrap.is-hopping .presence-orb-svg {
+  animation: core-hop 420ms var(--spring) 1;
+}
+
+.presence-orb-wrap.is-kicking .presence-orb-svg {
+  animation: dial-kick 240ms var(--spring) 1;
+}
+
+.presence-orb-wrap.is-promoted .head-shell {
+  animation: promoted-pop 340ms var(--spring) 1;
+}
+
+/* Manga SFX Starburst Pop */
+.core-sfx-pop {
+  position: absolute;
+  top: 2px;
+  right: -8px;
+  z-index: 5;
+  padding: 4px 10px;
+  border: 2px solid #0e1116;
+  border-radius: 4px;
+  background: var(--warn);
+  color: #0e1116;
+  font-family: var(--font);
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  box-shadow: 3px 3px 0 #000000;
+  transform: skewX(-8deg) rotate(-5deg) scale(0);
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.core-sfx-pop.is-popping {
+  animation: sfx-pop 750ms var(--spring) both;
+}
+
+.core-sfx-pop.is-mint {
+  background: var(--accent);
+}
+
+.core-sfx-pop.is-crimson {
+  background: var(--err);
+  color: var(--chalk);
+}
+
+/* Figure/ground inversion JP/EN state stamp */
+.presence-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.state-stamp {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border: 1.5px solid var(--accent);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.25;
+  transform: skewX(-6deg);
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.stamp-inner {
+  display: inline-block;
+  transform: skewX(6deg);
+}
+
+.state-stamp.is-idle {
+  background: transparent;
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.state-stamp.is-offline {
+  background: transparent;
+  color: var(--dim);
+  border-style: dashed;
+  border-color: var(--dim);
+}
+
+.state-stamp.is-thinking {
+  background: var(--chalk);
+  color: #0e1116;
+  border-color: var(--chalk);
+  box-shadow: 3px 3px 0 var(--ink-shadow);
+}
+
+.state-stamp.is-listening,
+.state-stamp.is-training,
+.state-stamp.is-alert {
+  background: var(--warn);
+  color: #0e1116;
+  border-color: var(--warn);
+  box-shadow: 3px 3px 0 var(--ink-shadow);
+}
+
+.state-stamp.is-speaking {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  box-shadow: 3px 3px 0 var(--ink-shadow);
+}
+
+.state-stamp.is-armed {
+  background: var(--err);
+  color: var(--chalk);
+  border-color: var(--err);
+  box-shadow: 3px 3px 0 var(--ink-shadow);
+}
+
+/* Interactive Mood / Expression Playground Strip */
+.mood-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.mood-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 2px 2px 0 var(--ink-shadow);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mood-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent-bright);
+    transform: translate(-1px, -1px);
+    box-shadow: 3px 3px 0 var(--ink-shadow);
+  }
+}
+
+.mood-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.mood-sfx-btn[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
 }
 
 /* Pause infinite SVG animations when hidden or away from Presence */
-body.is-page-hidden .presence-orb-wrap .orb-ticks,
-body.is-page-hidden .presence-orb-wrap .orb-core,
-body.is-page-hidden .presence-orb-wrap .orb-ring-mid,
-body.is-page-hidden .presence-orb-wrap .orb-ring-wave,
-body.is-page-hidden .presence-orb-wrap .orb-ripple,
-body.is-page-hidden .presence-orb-wrap .orb-bezel,
-body.is-page-hidden .presence-orb-wrap .orb-meniscus-ring,
-body.is-page-hidden .presence-mini-dial .mini-dial-active,
-#view-deck:not(.is-active) .presence-orb-wrap .orb-ticks,
-#view-deck:not(.is-active) .presence-orb-wrap .orb-core,
-#view-deck:not(.is-active) .presence-orb-wrap .orb-ring-mid,
-#view-deck:not(.is-active) .presence-orb-wrap .orb-ring-wave,
-#view-deck:not(.is-active) .presence-orb-wrap .orb-ripple,
-#view-deck:not(.is-active) .presence-orb-wrap .orb-bezel,
-#view-deck:not(.is-active) .presence-orb-wrap .orb-meniscus-ring,
-#view-deck:not(.is-active) .presence-mini-dial .mini-dial-active {
+body.is-page-hidden .presence-orb-wrap *,
+body.is-page-hidden .presence-stage .manga-speedlines,
+body.is-page-hidden .presence-mini-dial *,
+#view-deck:not(.is-active) .presence-orb-wrap *,
+#view-deck:not(.is-active) .presence-stage .manga-speedlines,
+#view-deck:not(.is-active) .presence-mini-dial * {
   animation-play-state: paused !important;
 }
 
@@ -3444,55 +4228,88 @@ body.is-page-hidden .presence-mini-dial .mini-dial-active,
   to { transform: rotate(360deg); }
 }
 
-@keyframes orb-idle-breath {
-  0%, 100% { transform: scale(0.97); }
-  50% { transform: scale(1.03); }
+@keyframes mascot-bob {
+  0%, 100% { transform: translateY(-4px); }
+  50% { transform: translateY(4px); }
 }
 
-@keyframes orb-speak-pulse {
-  0%, 100% { transform: scale(0.94); }
-  50% { transform: scale(1.07); }
-}
-
-@keyframes orb-armed-latch {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 1; }
-}
-
-@keyframes orb-listen-ripple {
-  0% { transform: scale(0.92); opacity: 0.72; }
-  100% { transform: scale(1.26); opacity: 0; }
-}
-
-@keyframes orb-promoted-flash {
-  0% { stroke: var(--accent); stroke-width: 2.2; }
-  100% { stroke: var(--line); stroke-width: 1; }
-}
-
-@keyframes mini-idle-breath {
-  0%, 100% { opacity: 0.72; }
-  50% { opacity: 1; }
-}
-
-@keyframes mini-armed-latch {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 1; }
-}
-
-@keyframes mini-listen-pulse {
-  0%, 100% { transform: scale(0.92); opacity: 0.75; }
-  50% { transform: scale(1.12); opacity: 1; }
-}
-
-@keyframes mini-speak-pulse {
-  0%, 100% { transform: scale(0.92); }
-  50% { transform: scale(1.08); }
+@keyframes core-hop {
+  0% { transform: scale(1, 1) translateY(0); }
+  25% { transform: scale(1.08, 0.91) translateY(5px); }
+  55% { transform: scale(0.95, 1.08) translateY(-10px); }
+  80% { transform: scale(1.03, 0.97) translateY(2px); }
+  100% { transform: scale(1, 1) translateY(0); }
 }
 
 @keyframes dial-kick {
   0% { transform: scale(1); }
   45% { transform: scale(1.1); }
   100% { transform: scale(1); }
+}
+
+@keyframes promoted-pop {
+  0% { stroke: var(--accent); stroke-width: 5; }
+  100% { stroke: var(--text); stroke-width: 3.4; }
+}
+
+@keyframes sound-pulse {
+  0% { opacity: 0.95; transform: scale(0.96); }
+  100% { opacity: 0.25; transform: scale(1.08); }
+}
+
+@keyframes think-scan {
+  0%, 100% { transform: translateX(-5px); }
+  50% { transform: translateX(5px); }
+}
+
+@keyframes speak-bar {
+  0%, 100% { transform: scaleY(0.32); }
+  50% { transform: scaleY(1); }
+}
+
+@keyframes ear-twitch-l {
+  0%, 100% { transform: rotate(0deg); }
+  40% { transform: rotate(-10deg); }
+  75% { transform: rotate(4deg); }
+}
+
+@keyframes ear-twitch-r {
+  0%, 100% { transform: rotate(0deg); }
+  40% { transform: rotate(10deg); }
+  75% { transform: rotate(-4deg); }
+}
+
+@keyframes glyph-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-7px); }
+}
+
+@keyframes bang-bounce {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-6px) scale(1.06); }
+}
+
+@keyframes spark-pop {
+  0%, 100% { transform: scale(0.7) rotate(0deg); opacity: 0.65; }
+  50% { transform: scale(1.18) rotate(22deg); opacity: 1; }
+}
+
+@keyframes z-drift {
+  0% { transform: translate(0, 6px); opacity: 0; }
+  30% { opacity: 0.9; }
+  100% { transform: translate(8px, -10px); opacity: 0; }
+}
+
+@keyframes speedline-flicker {
+  0% { opacity: 0.65; }
+  100% { opacity: 1; }
+}
+
+@keyframes sfx-pop {
+  0% { opacity: 0; transform: skewX(-8deg) rotate(-5deg) scale(0.3) translateY(8px); }
+  22% { opacity: 1; transform: skewX(-8deg) rotate(-5deg) scale(1.14) translateY(-2px); }
+  70% { opacity: 1; transform: skewX(-8deg) rotate(-5deg) scale(1) translateY(0); }
+  100% { opacity: 0; transform: skewX(-8deg) rotate(-3deg) scale(0.92) translateY(-8px); }
 }
 
 .presence-copy {
@@ -3502,10 +4319,10 @@ body.is-page-hidden .presence-mini-dial .mini-dial-active,
 
 .presence-title {
   margin: 0;
-  font-size: clamp(2.1rem, 4.2vw, 3rem);
-  font-weight: 700;
+  font-size: clamp(2.1rem, 4.2vw, 3.1rem);
+  font-weight: 800;
   letter-spacing: -0.025em;
-  line-height: 1.05;
+  line-height: 1.02;
   color: var(--text);
 }
 
@@ -3700,10 +4517,17 @@ body.is-page-hidden .presence-mini-dial .mini-dial-active,
     text-align: center;
     gap: 12px;
   }
+  .presence-mascot-slot,
   .presence-orb-wrap {
-    flex: 0 0 120px;
-    width: 120px;
-    height: 120px;
+    flex: 0 0 148px;
+    width: 148px;
+    height: 148px;
+  }
+  .presence-title-row {
+    justify-content: center;
+  }
+  .mood-strip {
+    justify-content: center;
   }
   .vital-item {
     grid-template-columns: 68px minmax(0, 1fr);
@@ -3886,7 +4710,7 @@ body.is-page-hidden .presence-mini-dial .mini-dial-active,
 }
 
 .evo-area-accent {
-  fill: rgba(87, 191, 160, 0.12);
+  fill: rgba(60, 230, 181, 0.14);
   stroke: none;
 }
 
@@ -3918,17 +4742,10 @@ body.is-page-hidden .presence-mini-dial .mini-dial-active,
 /* ---------- Reduced motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {
-  .presence-orb-wrap .orb-ticks,
-  .presence-orb-wrap .orb-core,
-  .presence-orb-wrap .orb-ring-mid,
-  .presence-orb-wrap .orb-ring-wave,
-  .presence-orb-wrap .orb-ripple,
-  .presence-orb-wrap .orb-bezel,
-  .presence-orb-wrap .orb-meniscus-ring,
-  .presence-orb-wrap.is-kicking .presence-orb-svg,
-  .presence-orb-wrap.is-promoted .orb-meniscus-ring,
-  .presence-mini-dial .mini-dial-active,
-  .presence-mini-dial.is-kicking .mini-dial-svg,
+  .presence-orb-wrap *,
+  .presence-stage .manga-speedlines,
+  .presence-mini-dial *,
+  .core-sfx-pop,
   .status-dot.is-pinging::after,
   .vital-value.is-ticking,
   .thinking-pulse,

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#121518">
+  <meta name="theme-color" content="#0e1116">
   <meta name="elora-token" content="__ELORA_TOKEN__">
   <title>ELORA</title>
   <link rel="preload" as="font" href="/fonts/manrope.woff2" type="font/woff2" crossorigin>
@@ -84,10 +84,33 @@
 
             <div class="plate deck-panel">
               <div class="deck-toolbar" role="group" aria-label="Channel controls">
-                <button type="button" id="presence-mini-dial" class="presence-mini-dial is-idle" aria-label="ELORA core status" title="ELORA core">
-                  <svg class="mini-dial-svg" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-                    <circle class="mini-dial-track" cx="16" cy="16" r="12"/>
-                    <circle class="mini-dial-active" cx="16" cy="16" r="12"/>
+                <button type="button" id="presence-mini-dial" class="presence-mini-dial is-idle" aria-label="ELORA companion" title="Click ELORA">
+                  <svg class="mini-face-svg" viewBox="0 0 44 44" aria-hidden="true" focusable="false">
+                    <path class="mini-ear" d="M8 14 L12 4 L18 11 Z"/>
+                    <path class="mini-ear" d="M36 14 L32 4 L26 11 Z"/>
+                    <rect class="mini-shell-shadow" x="7" y="12" width="32" height="24" rx="9"/>
+                    <rect class="mini-shell" x="5" y="10" width="32" height="24" rx="9"/>
+                    <rect class="mini-visor" x="8" y="14" width="26" height="15" rx="6"/>
+                    <g class="mini-eye-group">
+                      <g class="mini-eye-open">
+                        <g class="mini-pupils">
+                          <ellipse class="mini-iris" cx="16" cy="21.5" rx="3.1" ry="4"/>
+                          <circle class="mini-spark" cx="17.1" cy="19.8" r="1.2"/>
+                          <ellipse class="mini-iris" cx="26" cy="21.5" rx="3.1" ry="4"/>
+                          <circle class="mini-spark" cx="27.1" cy="19.8" r="1.2"/>
+                        </g>
+                        <rect class="mini-lid" x="11.5" y="16" width="19" height="10" rx="2"/>
+                      </g>
+                      <g class="mini-eye-arc">
+                        <path d="M12.5 22.5 Q16 17.5 19.5 22.5"/>
+                        <path d="M22.5 22.5 Q26 17.5 29.5 22.5"/>
+                      </g>
+                      <g class="mini-eye-sleep">
+                        <path d="M12.5 21.5 Q16 24.5 19.5 21.5"/>
+                        <path d="M22.5 21.5 Q26 24.5 29.5 21.5"/>
+                      </g>
+                    </g>
+                    <path class="mini-mouth" d="M18.5 27.2 Q21 28.6 23.5 27.2"/>
                   </svg>
                 </button>
                 <button type="button" id="history-toggle-btn" class="btn-quiet btn-history" title="Toggle session history" aria-expanded="false" aria-controls="history-rail">
@@ -141,34 +164,188 @@
               </div>
 
               <div class="deck-body">
-                <div id="hero" class="presence-stage">
+                <div id="hero" class="presence-stage is-idle">
+                  <svg class="manga-speedlines" viewBox="0 0 800 400" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+                    <g class="speedlines-ring">
+                      <polygon points="400,200 10,0 70,0"/>
+                      <polygon points="400,200 155,0 198,0"/>
+                      <polygon points="400,200 295,0 326,0"/>
+                      <polygon points="400,200 440,0 472,0"/>
+                      <polygon points="400,200 578,0 618,0"/>
+                      <polygon points="400,200 725,0 785,0"/>
+                      <polygon points="400,200 800,32 800,82"/>
+                      <polygon points="400,200 800,155 800,188"/>
+                      <polygon points="400,200 800,256 800,295"/>
+                      <polygon points="400,200 800,342 800,388"/>
+                      <polygon points="400,200 730,400 778,400"/>
+                      <polygon points="400,200 595,400 635,400"/>
+                      <polygon points="400,200 462,400 492,400"/>
+                      <polygon points="400,200 322,400 356,400"/>
+                      <polygon points="400,200 190,400 232,400"/>
+                      <polygon points="400,200 35,400 95,400"/>
+                      <polygon points="400,200 0,340 0,388"/>
+                      <polygon points="400,200 0,235 0,275"/>
+                      <polygon points="400,200 0,132 0,168"/>
+                      <polygon points="400,200 0,38 0,88"/>
+                    </g>
+                  </svg>
+
                   <div class="presence-top">
-                    <button type="button" class="presence-orb-wrap is-idle" id="presence-orb" aria-label="ELORA Aperture Core">
-                      <svg class="presence-orb-svg" viewBox="0 0 220 220" aria-hidden="true" focusable="false">
-                        <circle class="orb-bezel" cx="110" cy="110" r="96"/>
-                        <g class="orb-ticks">
-                          <line x1="110" y1="14" x2="110" y2="21"/>
-                          <line x1="158" y1="26.86" x2="154.5" y2="32.92"/>
-                          <line x1="193.14" y1="62" x2="187.08" y2="65.5"/>
-                          <line x1="206" y1="110" x2="199" y2="110"/>
-                          <line x1="193.14" y1="158" x2="187.08" y2="154.5"/>
-                          <line x1="158" y1="193.14" x2="154.5" y2="187.08"/>
-                          <line x1="110" y1="206" x2="110" y2="199"/>
-                          <line x1="62" y1="193.14" x2="65.5" y2="187.08"/>
-                          <line x1="26.86" y1="158" x2="32.92" y2="154.5"/>
-                          <line x1="14" y1="110" x2="21" y2="110"/>
-                          <line x1="26.86" y1="62" x2="32.92" y2="65.5"/>
-                          <line x1="62" y1="26.86" x2="65.5" y2="32.92"/>
-                        </g>
-                        <circle class="orb-ring orb-ring-mid" cx="110" cy="110" r="74"/>
-                        <circle class="orb-ring orb-ring-wave" cx="110" cy="110" r="54"/>
-                        <circle class="orb-ripple" cx="110" cy="110" r="44"/>
-                        <circle class="orb-meniscus-ring" cx="110" cy="110" r="40"/>
-                        <circle class="orb-core" cx="110" cy="110" r="24"/>
-                      </svg>
-                    </button>
+                    <div class="presence-mascot-slot">
+                      <button type="button" class="presence-orb-wrap is-idle" id="presence-orb" aria-label="ELORA companion">
+                        <svg class="presence-orb-svg" viewBox="0 0 260 260" aria-hidden="true" focusable="false">
+                          <g class="elora-reticle">
+                            <circle class="reticle-ring" cx="130" cy="130" r="112"/>
+                            <circle class="reticle-arc" cx="130" cy="130" r="102"/>
+                            <line class="reticle-tick" x1="130" y1="10" x2="130" y2="22"/>
+                            <line class="reticle-tick" x1="250" y1="130" x2="238" y2="130"/>
+                            <line class="reticle-tick" x1="130" y1="250" x2="130" y2="238"/>
+                            <line class="reticle-tick" x1="10" y1="130" x2="22" y2="130"/>
+                            <line class="reticle-tick" x1="214" y1="46" x2="206" y2="54"/>
+                            <line class="reticle-tick" x1="214" y1="214" x2="206" y2="206"/>
+                            <line class="reticle-tick" x1="46" y1="214" x2="54" y2="206"/>
+                            <line class="reticle-tick" x1="46" y1="46" x2="54" y2="54"/>
+                          </g>
+
+                          <g class="elora-brackets">
+                            <path d="M30 62 L30 34 L58 34"/>
+                            <path d="M230 62 L230 34 L202 34"/>
+                            <path d="M30 198 L30 226 L58 226"/>
+                            <path d="M230 198 L230 226 L202 226"/>
+                          </g>
+
+                          <g class="elora-sound-waves">
+                            <path class="sound-arc arc-l1" d="M36 96 Q20 124 36 152"/>
+                            <path class="sound-arc arc-l2" d="M24 84 Q2 124 24 164"/>
+                            <path class="sound-arc arc-r1" d="M224 96 Q240 124 224 152"/>
+                            <path class="sound-arc arc-r2" d="M236 84 Q258 124 236 164"/>
+                          </g>
+
+                          <g class="elora-head">
+                            <g class="elora-ears">
+                              <g class="elora-ear elora-ear-l">
+                                <path class="ear-shadow" d="M64 98 L56 42 L100 72 Z"/>
+                                <path class="ear-shell" d="M60 95 L52 39 L96 69 Z"/>
+                                <path class="ear-inner" d="M66 86 L62 52 L87 70 Z"/>
+                              </g>
+                              <g class="elora-ear elora-ear-r">
+                                <path class="ear-shadow" d="M204 98 L212 42 L168 72 Z"/>
+                                <path class="ear-shell" d="M200 95 L208 39 L164 69 Z"/>
+                                <path class="ear-inner" d="M194 86 L198 52 L173 70 Z"/>
+                              </g>
+                            </g>
+
+                            <rect class="head-shadow" x="48" y="74" width="172" height="126" rx="44"/>
+                            <rect class="head-shell" x="44" y="68" width="172" height="126" rx="44"/>
+                            <path class="head-crest" d="M114 68 L130 56 L146 68 Z"/>
+
+                            <rect class="visor-glass" x="58" y="88" width="144" height="82" rx="28"/>
+                            <path class="visor-sheen" d="M72 96 L104 96 L84 128 L66 128 Z"/>
+
+                            <g class="elora-brows">
+                              <path class="brow brow-l" d="M80 103 L112 103"/>
+                              <path class="brow brow-r" d="M148 103 L180 103"/>
+                            </g>
+
+                            <g class="elora-eyes">
+                              <g class="eye-open">
+                                <rect class="eye-socket" x="78" y="110" width="36" height="36" rx="14"/>
+                                <rect class="eye-socket" x="146" y="110" width="36" height="36" rx="14"/>
+                                <g class="eye-pupils">
+                                  <ellipse class="eye-iris" cx="96" cy="128" rx="11.5" ry="13.5"/>
+                                  <ellipse class="eye-core" cx="96" cy="129" rx="5.5" ry="7.5"/>
+                                  <circle class="eye-spark-lg" cx="101" cy="122" r="4"/>
+                                  <circle class="eye-spark-sm" cx="91" cy="135" r="2"/>
+                                  <g class="eye-crosshair">
+                                    <line x1="84" y1="128" x2="108" y2="128"/>
+                                    <line x1="96" y1="116" x2="96" y2="140"/>
+                                  </g>
+
+                                  <ellipse class="eye-iris" cx="164" cy="128" rx="11.5" ry="13.5"/>
+                                  <ellipse class="eye-core" cx="164" cy="129" rx="5.5" ry="7.5"/>
+                                  <circle class="eye-spark-lg" cx="169" cy="122" r="4"/>
+                                  <circle class="eye-spark-sm" cx="159" cy="135" r="2"/>
+                                  <g class="eye-crosshair">
+                                    <line x1="152" y1="128" x2="176" y2="128"/>
+                                    <line x1="164" y1="116" x2="164" y2="140"/>
+                                  </g>
+                                </g>
+                                <rect class="eye-lid eye-lid-l" x="76" y="108" width="40" height="40" rx="10"/>
+                                <rect class="eye-lid eye-lid-r" x="144" y="108" width="40" height="40" rx="10"/>
+                              </g>
+
+                              <g class="eye-happy-arc">
+                                <path d="M80 132 Q96 112 112 132"/>
+                                <path d="M148 132 Q164 112 180 132"/>
+                              </g>
+
+                              <g class="eye-sleep-arc">
+                                <path d="M80 128 Q96 140 112 128"/>
+                                <path d="M148 128 Q164 140 180 128"/>
+                              </g>
+
+                              <g class="eye-wink-r">
+                                <path d="M178 120 L156 128 L178 136"/>
+                              </g>
+                            </g>
+
+                            <g class="elora-cheeks">
+                              <line x1="72" y1="149" x2="77" y2="143"/>
+                              <line x1="79" y1="149" x2="84" y2="143"/>
+                              <line x1="176" y1="149" x2="181" y2="143"/>
+                              <line x1="183" y1="149" x2="188" y2="143"/>
+                            </g>
+
+                            <g class="elora-mouth">
+                              <path class="mouth-calm" d="M118 156 Q130 163 142 156"/>
+                              <path class="mouth-happy" d="M116 153 Q123 163 130 156 Q137 163 144 153"/>
+                              <path class="mouth-flat" d="M118 158 L142 158"/>
+                              <circle class="mouth-o" cx="130" cy="158" r="5"/>
+                              <g class="mouth-speak-bars">
+                                <rect class="sbar sbar-1" x="114" y="152" width="4" height="12" rx="2"/>
+                                <rect class="sbar sbar-2" x="121" y="149" width="4" height="18" rx="2"/>
+                                <rect class="sbar sbar-3" x="128" y="147" width="4" height="22" rx="2"/>
+                                <rect class="sbar sbar-4" x="135" y="149" width="4" height="18" rx="2"/>
+                                <rect class="sbar sbar-5" x="142" y="152" width="4" height="12" rx="2"/>
+                              </g>
+                            </g>
+
+                            <circle class="head-bolt" cx="56" cy="176" r="3"/>
+                            <circle class="head-bolt" cx="204" cy="176" r="3"/>
+                          </g>
+
+                          <g class="elora-glyphs">
+                            <g class="glyph-alert">
+                              <path class="glyph-bang-bg" d="M212 22 L238 22 L230 58 L216 58 Z"/>
+                              <circle class="glyph-bang-dot" cx="222" cy="70" r="7"/>
+                            </g>
+                            <g class="glyph-speak">
+                              <path class="glyph-note" d="M212 66 L212 36 L236 30 L236 58"/>
+                              <circle class="glyph-note-head" cx="206" cy="68" r="7"/>
+                              <circle class="glyph-note-head" cx="230" cy="60" r="7"/>
+                            </g>
+                            <g class="glyph-train">
+                              <path class="glyph-spark s1" d="M222 24 L227 38 L241 43 L227 48 L222 62 L217 48 L203 43 L217 38 Z"/>
+                              <path class="glyph-spark s2" d="M40 40 L43 49 L52 52 L43 55 L40 64 L37 55 L28 52 L37 49 Z"/>
+                            </g>
+                            <g class="glyph-sleep">
+                              <text class="sleep-z z1" x="206" y="68">Z</text>
+                              <text class="sleep-z z2" x="220" y="50">z</text>
+                              <text class="sleep-z z3" x="232" y="36">z</text>
+                            </g>
+                          </g>
+                        </svg>
+                      </button>
+                      <span id="core-sfx-pop" class="core-sfx-pop" aria-hidden="true"></span>
+                    </div>
+
                     <div class="presence-copy">
-                      <h2 class="presence-title" translate="no">ELORA</h2>
+                      <div class="presence-title-row">
+                        <h2 class="presence-title" translate="no">ELORA</h2>
+                        <span class="state-stamp is-idle" id="state-stamp" aria-hidden="true">
+                          <span class="stamp-inner" id="state-stamp-text">待機 STANDBY</span>
+                        </span>
+                      </div>
                       <p class="presence-sub" id="presence-state" role="status" aria-live="polite">Checking daemon pulse.</p>
                     </div>
                   </div>
@@ -195,6 +372,12 @@
                       <dd class="vital-note" id="vital-body-note">Free RAM and disk</dd>
                     </div>
                   </dl>
+
+                  <div class="mood-strip" role="group" aria-label="Interactive companion controls">
+                    <button type="button" id="mood-wave-btn" class="mood-btn" title="Say hi and surface a live status fact">Wave</button>
+                    <button type="button" id="mood-voice-btn" class="mood-btn" title="Speak aloud using ELORA's active voice profile">Test voice</button>
+                    <button type="button" id="mood-sfx-btn" class="mood-btn mood-sfx-btn" aria-pressed="false" title="Toggle synthesized NERV-style UI audio chirps (off by default)">SFX off</button>
+                  </div>
                 </div>
 
                 <div id="messages" class="messages" aria-live="off"></div>

@@ -2613,10 +2613,16 @@
     }
   });
 
-  // Presence Stage: single-winner state machine, Aperture Core, adaptive /api/pulse
+  // Presence Stage: Manga × NERV Anime Companion, single-winner state machine, adaptive /api/pulse
   const presenceOrb = document.getElementById("presence-orb");
   const presenceMiniDial = document.getElementById("presence-mini-dial");
   const presenceStateEl = document.getElementById("presence-state");
+  const stateStampEl = document.getElementById("state-stamp");
+  const stateStampTextEl = document.getElementById("state-stamp-text");
+  const coreSfxPop = document.getElementById("core-sfx-pop");
+  const moodWaveBtn = document.getElementById("mood-wave-btn");
+  const moodVoiceBtn = document.getElementById("mood-voice-btn");
+  const moodSfxBtn = document.getElementById("mood-sfx-btn");
   const routeTraceEl = document.getElementById("route-trace");
   const whisperApprovalsLink = document.getElementById("whisper-approvals-link");
   const controlsPopover = document.getElementById("controls-popover");
@@ -2629,7 +2635,25 @@
   const vitalBody = document.getElementById("vital-body");
   const vitalBodyNote = document.getElementById("vital-body-note");
 
+  // Anime SVG gaze/tilt targets
+  const eyePupilsEl = document.querySelector("#presence-orb .eye-pupils");
+  const eloraHeadEl = document.querySelector("#presence-orb .elora-head");
+  const miniPupilsEl = document.querySelector("#presence-mini-dial .mini-pupils");
+
   const PRESENCE_STATES = ["offline", "armed", "listening", "speaking", "thinking", "training", "alert", "idle"];
+  const STAMP_LABELS = {
+    idle: "待機 STANDBY",
+    thinking: "思考 THINKING",
+    listening: "聴取 LISTENING",
+    speaking: "音声 SPEAKING",
+    training: "進化 TRAINING",
+    alert: "警報 ALERT",
+    armed: "武装 ARMED",
+    offline: "休眠 OFFLINE",
+  };
+  const PLAYFUL_SFX_WORDS = ["PING!", "HEY!", "READY!", "NICE!", "OK!", "WINK!"];
+  const prefersReducedMotion = () => window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
   let lastPulse = null;
   let pulseOk = false;
   let pulseFailCount = 0;
@@ -2645,6 +2669,200 @@
   let currentWhisperText = "";
   let whisperSwapTimer = null;
   let coreKickTimer = null;
+  let coreHopTimer = null;
+  let winkTimer = null;
+  let sfxPopTimer = null;
+  let blinkTimer = null;
+  let clickCycleIdx = 0;
+  let prevRenderedState = "";
+
+  // Opt-in synthesized NERV-style Web Audio chirps (OFF by default, lazy AudioContext!)
+  let sfxEnabled = false;
+  let sfxAudioCtx = null;
+
+  function playSfx(kind) {
+    if (!sfxEnabled) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!sfxAudioCtx) sfxAudioCtx = new AC();
+      if (sfxAudioCtx.state === "suspended") sfxAudioCtx.resume().catch(() => {});
+      const now = sfxAudioCtx.currentTime;
+      const osc = sfxAudioCtx.createOscillator();
+      const gain = sfxAudioCtx.createGain();
+      osc.connect(gain);
+      gain.connect(sfxAudioCtx.destination);
+      if (kind === "confirm") {
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(520, now);
+        osc.frequency.exponentialRampToValueAtTime(880, now + 0.08);
+        gain.gain.setValueAtTime(0.06, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+        osc.start(now);
+        osc.stop(now + 0.135);
+      } else if (kind === "alert") {
+        osc.type = "square";
+        osc.frequency.setValueAtTime(660, now);
+        osc.frequency.setValueAtTime(440, now + 0.055);
+        gain.gain.setValueAtTime(0.04, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+        osc.start(now);
+        osc.stop(now + 0.125);
+      } else if (kind === "cut") {
+        osc.type = "sawtooth";
+        osc.frequency.setValueAtTime(480, now);
+        osc.frequency.exponentialRampToValueAtTime(160, now + 0.09);
+        gain.gain.setValueAtTime(0.04, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+        osc.start(now);
+        osc.stop(now + 0.105);
+      } else if (kind === "select") {
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(740, now);
+        osc.frequency.exponentialRampToValueAtTime(980, now + 0.05);
+        gain.gain.setValueAtTime(0.045, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+        osc.start(now);
+        osc.stop(now + 0.09);
+      } else {
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(600, now);
+        gain.gain.setValueAtTime(0.04, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+        osc.start(now);
+        osc.stop(now + 0.065);
+      }
+    } catch (_e) { /* audio optional */ }
+  }
+
+  function popSfxWord(word, tone) {
+    if (!coreSfxPop) return;
+    clearTimeout(sfxPopTimer);
+    coreSfxPop.classList.remove("is-popping", "is-mint", "is-crimson");
+    if (tone === "mint") coreSfxPop.classList.add("is-mint");
+    if (tone === "crimson") coreSfxPop.classList.add("is-crimson");
+    coreSfxPop.textContent = String(word);
+    void coreSfxPop.offsetWidth;
+    coreSfxPop.classList.add("is-popping");
+    sfxPopTimer = setTimeout(() => {
+      coreSfxPop.classList.remove("is-popping");
+    }, 780);
+  }
+
+  function triggerCoreHop() {
+    const targets = [presenceOrb, presenceMiniDial].filter(Boolean);
+    if (!targets.length) return;
+    clearTimeout(coreHopTimer);
+    for (const el of targets) {
+      el.classList.remove("is-hopping");
+      void el.offsetWidth;
+      el.classList.add("is-hopping");
+      el.addEventListener("animationend", () => el.classList.remove("is-hopping"), { once: true });
+    }
+    coreHopTimer = setTimeout(() => {
+      for (const el of targets) el.classList.remove("is-hopping");
+    }, 460);
+  }
+
+  function triggerWink(ms) {
+    if (!presenceOrb) return;
+    clearTimeout(winkTimer);
+    presenceOrb.classList.add("is-winking");
+    winkTimer = setTimeout(() => {
+      presenceOrb.classList.remove("is-winking");
+    }, ms || 560);
+  }
+
+  // Real-time smooth cursor-tracking eyes (self-sleeping rAF loop — 0% CPU when still!)
+  let gazeTargetX = 0;
+  let gazeTargetY = 0;
+  let gazeCurX = 0;
+  let gazeCurY = 0;
+  let gazeRafId = 0;
+
+  function stepGaze() {
+    gazeRafId = 0;
+    if (document.hidden || prefersReducedMotion()) return;
+    const dx = gazeTargetX - gazeCurX;
+    const dy = gazeTargetY - gazeCurY;
+    gazeCurX += dx * 0.16;
+    gazeCurY += dy * 0.16;
+    const done = Math.abs(gazeTargetX - gazeCurX) < 0.01 && Math.abs(gazeTargetY - gazeCurY) < 0.01;
+    if (done) {
+      gazeCurX = gazeTargetX;
+      gazeCurY = gazeTargetY;
+    }
+    if (eyePupilsEl) {
+      const px = (gazeCurX * 7).toFixed(2);
+      const py = (gazeCurY * 5).toFixed(2);
+      eyePupilsEl.style.transform = `translate(${px}px, ${py}px)`;
+    }
+    if (eloraHeadEl) {
+      const hx = (gazeCurX * 4).toFixed(2);
+      const hy = (gazeCurY * 2.5).toFixed(2);
+      const rot = (gazeCurX * 2.4).toFixed(2);
+      eloraHeadEl.style.transform = `translate(${hx}px, ${hy}px) rotate(${rot}deg)`;
+    }
+    if (miniPupilsEl) {
+      const mx = (gazeCurX * 2.4).toFixed(2);
+      const my = (gazeCurY * 1.8).toFixed(2);
+      miniPupilsEl.style.transform = `translate(${mx}px, ${my}px)`;
+    }
+    if (!done) {
+      gazeRafId = requestAnimationFrame(stepGaze);
+    }
+  }
+
+  function kickGaze() {
+    if (document.hidden || prefersReducedMotion()) return;
+    if (!gazeRafId) gazeRafId = requestAnimationFrame(stepGaze);
+  }
+
+  document.addEventListener("pointermove", (e) => {
+    if (document.hidden || prefersReducedMotion()) return;
+    const vw = window.innerWidth || 1;
+    const vh = window.innerHeight || 1;
+    gazeTargetX = Math.max(-1, Math.min(1, ((e.clientX / vw) * 2) - 1));
+    gazeTargetY = Math.max(-1, Math.min(1, ((e.clientY / vh) * 2) - 1));
+    kickGaze();
+  }, { passive: true });
+
+  document.addEventListener("pointerleave", () => {
+    gazeTargetX = 0;
+    gazeTargetY = 0;
+    kickGaze();
+  });
+
+  // Natural blinking scheduler (3.2–6.8s, occasional double-blink!)
+  function runBlink(doubleBlink) {
+    const targets = [presenceOrb, presenceMiniDial].filter(Boolean);
+    for (const el of targets) el.classList.add("is-blinking");
+    setTimeout(() => {
+      for (const el of targets) el.classList.remove("is-blinking");
+      if (doubleBlink && !document.hidden) {
+        setTimeout(() => {
+          for (const el of targets) el.classList.add("is-blinking");
+          setTimeout(() => {
+            for (const el of targets) el.classList.remove("is-blinking");
+          }, 110);
+        }, 120);
+      }
+    }, 115);
+  }
+
+  function scheduleNextBlink() {
+    clearTimeout(blinkTimer);
+    if (document.hidden || stopped || prefersReducedMotion()) return;
+    const delay = 3200 + Math.random() * 3600;
+    blinkTimer = setTimeout(() => {
+      const st = computePresenceState();
+      if (!document.hidden && st !== "offline" && st !== "speaking") {
+        runBlink(Math.random() < 0.22);
+      }
+      scheduleNextBlink();
+    }, delay);
+  }
+  scheduleNextBlink();
 
   function setVitalText(el, nextText) {
     if (!el) return;
@@ -2679,6 +2897,7 @@
       const clearOne = () => el.classList.remove("is-kicking");
       el.addEventListener("animationend", clearOne, { once: true });
     }
+    playSfx("click");
     coreKickTimer = setTimeout(() => {
       for (const el of targets) el.classList.remove("is-kicking");
     }, 300);
@@ -2686,7 +2905,6 @@
 
   function computePresenceState() {
     const dm = (lastPulse && lastPulse.daemon) || {};
-    const wk = (lastPulse && lastPulse.wake) || {};
     const tr = (lastPulse && lastPulse.training) || {};
     const vc = (lastPulse && lastPulse.voice) || {};
     const findings = Array.isArray(dm.findings) ? dm.findings : [];
@@ -2701,6 +2919,15 @@
     if (tr.running) return "training";
     if (findings.length > 0) return "alert";
     return "idle";
+  }
+
+  function formatFinding(f) {
+    if (!f) return "";
+    if (typeof f === "string") return f.trim();
+    if (typeof f === "object") {
+      return String(f.message || f.detail || f.summary || f.title || f.key || "").trim();
+    }
+    return String(f).trim();
   }
 
   function buildStatusSentence(state) {
@@ -2718,13 +2945,13 @@
       case "listening":
         return "Listening on the microphone now.";
       case "speaking":
-        return vc.active_name ? `Speaking with ${vc.active_name}. Click the core to stop.` : "Speaking aloud. Click the core to stop.";
+        return vc.active_name ? `Speaking with ${vc.active_name}. Click ELORA to stop.` : "Speaking aloud. Click ELORA to stop.";
       case "thinking":
         return "Thinking through your request.";
       case "training":
         return "Running a self-training cycle in the background.";
       case "alert":
-        return String(findings[0] || "Attention needed on the host.");
+        return formatFinding(findings[0]) || "Attention needed on the host.";
       default:
         if (approvals > 0) return `Standing by. ${approvals} approval${approvals === 1 ? "" : "s"} waiting in Forge.`;
         if (dm.paused) return "Daemon is paused. Standing by for your command.";
@@ -2750,7 +2977,7 @@
     if (state === "speaking") return "Audio playback active";
     if (state === "thinking") return lastRouteWhisper ? lastRouteWhisper : "Routing active command";
     if (state === "training") return "Background A/B training active";
-    if (state === "alert" && findings[0]) return String(findings[0]);
+    if (state === "alert" && findings[0]) return formatFinding(findings[0]) || "Attention needed on the host.";
     if (approvals > 0) return `${approvals} approval${approvals === 1 ? "" : "s"} pending review in Forge`;
     if (lastRouteWhisper) return lastRouteWhisper;
     return "Standby, ready for command.";
@@ -2771,11 +2998,20 @@
 
   function syncPresenceState() {
     const state = computePresenceState();
-    const targets = [presenceOrb, presenceMiniDial, routeTraceEl].filter(Boolean);
+    const targets = [heroEl, presenceOrb, presenceMiniDial, stateStampEl, routeTraceEl].filter(Boolean);
     for (const el of targets) {
       for (const s of PRESENCE_STATES) el.classList.remove(`is-${s}`);
       el.classList.add(`is-${state}`);
     }
+    if (stateStampTextEl) {
+      stateStampTextEl.textContent = STAMP_LABELS[state] || STAMP_LABELS.idle;
+    }
+    if (prevRenderedState && prevRenderedState !== state) {
+      if (state === "armed") { playSfx("alert"); popSfxWord("ARMED!", "crimson"); }
+      else if (state === "alert") { playSfx("alert"); popSfxWord("ALERT!", ""); }
+      else if (state === "training") { playSfx("confirm"); popSfxWord("EVOLVE!", ""); }
+    }
+    prevRenderedState = state;
     if (presenceStateEl) {
       presenceStateEl.textContent = buildStatusSentence(state);
     }
@@ -2790,7 +3026,7 @@
       vsStopBtnEl.classList.toggle("is-hidden", !speaking);
     }
     if (presenceOrb) {
-      presenceOrb.setAttribute("aria-label", `ELORA core: ${state}`);
+      presenceOrb.setAttribute("aria-label", `ELORA companion: ${state}`);
     }
   }
 
@@ -2810,6 +3046,8 @@
       isSpeakingLocal = false;
       if (lastPulse && lastPulse.voice) lastPulse.voice.speaking = false;
       syncPresenceState();
+      playSfx("cut");
+      popSfxWord("STOP!", "crimson");
       if (res.ok) showBanner("Speech stopped.", false);
     } catch (_e) {
       showBanner("Could not stop speech playback.", true);
@@ -2818,14 +3056,28 @@
 
   function handleCoreClick() {
     const state = computePresenceState();
+    triggerCoreHop();
+    triggerWink(520);
     if (state === "speaking") {
       stopVoicePlayback();
       return;
     }
+    if (state === "armed") {
+      playSfx("alert");
+      popSfxWord("LOCKED!", "crimson");
+      if (input) input.focus();
+      return;
+    }
     if ((state === "idle" || state === "alert" || state === "training") && listenBtn && !listenBtn.disabled) {
+      playSfx("select");
+      popSfxWord("HEARING!", "");
       listenOnce();
       return;
     }
+    playSfx("click");
+    const word = PLAYFUL_SFX_WORDS[clickCycleIdx % PLAYFUL_SFX_WORDS.length];
+    clickCycleIdx += 1;
+    popSfxWord(word, "mint");
     if (input) input.focus();
   }
 
@@ -2835,6 +3087,83 @@
     coreEl.addEventListener("mouseleave", () => { coreHovered = false; syncPresenceState(); });
     coreEl.addEventListener("focus", () => { coreFocused = true; syncPresenceState(); });
     coreEl.addEventListener("blur", () => { coreFocused = false; syncPresenceState(); });
+  }
+
+  // Interactive Mood / Expression Playground Strip
+  if (moodWaveBtn) {
+    moodWaveBtn.addEventListener("click", () => {
+      triggerCoreHop();
+      triggerWink(720);
+      playSfx("confirm");
+      popSfxWord("HI!", "mint");
+      const facts = [];
+      const dm = (lastPulse && lastPulse.daemon) || {};
+      const tr = (lastPulse && lastPulse.training) || {};
+      const env = dm.env || {};
+      if (typeof dm.cycles === "number") facts.push(`Still running cleanly after ${fmtNum.format(dm.cycles)} daemon cycles.`);
+      if (typeof env.ram_free_mb === "number") facts.push(`Host has ${fmtNum.format(Math.round(env.ram_free_mb))} MB RAM free right now.`);
+      if (tr.latest && typeof tr.latest.treatment_rate === "number") {
+        facts.push(`Latest self-training hit ${Math.round(tr.latest.treatment_rate * 100)}% (${tr.promoted_runs || 0} promoted).`);
+      }
+      facts.push(`Local time is ${timeFmt.format(new Date())}. Ready when you are.`);
+      const line = facts[clickCycleIdx % facts.length];
+      clickCycleIdx += 1;
+      lastRouteWhisper = line;
+      setWhisperText(line);
+      if (presenceStateEl && computePresenceState() === "idle") {
+        presenceStateEl.textContent = line;
+      }
+    });
+  }
+
+  if (moodVoiceBtn) {
+    moodVoiceBtn.addEventListener("click", async () => {
+      const state = computePresenceState();
+      if (state === "speaking") {
+        stopVoicePlayback();
+        return;
+      }
+      moodVoiceBtn.disabled = true;
+      isSpeakingLocal = true;
+      syncPresenceState();
+      playSfx("select");
+      popSfxWord("SPEAK!", "mint");
+      try {
+        const slug = (lastPulse && lastPulse.voice && lastPulse.voice.active_slug) || "";
+        const line = "ELORA standing by. Voice link verified.";
+        if (slug) {
+          const rr = await apiJson("/api/voice/studio/render", {
+            method: "POST",
+            headers: apiHeaders(true),
+            body: JSON.stringify({ slug, text: line, play: true }),
+          });
+          if (rr.authFailed) return;
+          if (!rr.ok) showBanner(`Voice test failed: ${rr.data.error_code || rr.status}`, true);
+        } else {
+          speakText(line);
+        }
+      } catch (_e) {
+        showBanner("Voice test failed.", true);
+      } finally {
+        moodVoiceBtn.disabled = false;
+        isSpeakingLocal = false;
+        syncPresenceState();
+      }
+    });
+  }
+
+  if (moodSfxBtn) {
+    moodSfxBtn.addEventListener("click", () => {
+      sfxEnabled = !sfxEnabled;
+      moodSfxBtn.setAttribute("aria-pressed", String(sfxEnabled));
+      moodSfxBtn.textContent = sfxEnabled ? "SFX on" : "SFX off";
+      if (sfxEnabled) {
+        playSfx("confirm");
+        popSfxWord("SFX ON!", "mint");
+      } else {
+        popSfxWord("MUTE", "");
+      }
+    });
   }
 
   if (whisperApprovalsLink) {
@@ -2972,8 +3301,16 @@
     if (document.hidden) {
       clearTimeout(pulseTimer);
       pulseTimer = null;
+      clearTimeout(blinkTimer);
+      blinkTimer = null;
+      if (gazeRafId) {
+        cancelAnimationFrame(gazeRafId);
+        gazeRafId = 0;
+      }
     } else {
       refreshVitals();
+      scheduleNextBlink();
+      kickGaze();
     }
   });
   document.body.classList.toggle("is-page-hidden", document.hidden);
