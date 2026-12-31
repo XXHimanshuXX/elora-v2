@@ -4739,6 +4739,47 @@ body.is-page-hidden .presence-mini-dial *,
   font-variant-numeric: tabular-nums;
 }
 
+/* ---------- Secondary view cel/NERV cohesion ---------- */
+
+.ops-panel.plate {
+  position: relative;
+  border-color: var(--line-strong);
+  box-shadow: 4px 4px 0 var(--ink-shadow);
+}
+
+.ops-panel.plate::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: -1px;
+  width: 14px;
+  height: 14px;
+  border-top: 2px solid var(--accent);
+  border-left: 2px solid var(--accent);
+  border-top-left-radius: var(--radius-lg);
+  pointer-events: none;
+}
+
+.evo-chart-card {
+  position: relative;
+  border-color: var(--line-strong);
+  box-shadow: 2px 2px 0 var(--ink-shadow);
+}
+
+.vs-profile-row {
+  transition: border-color var(--dur-ui) var(--ease-out), transform 180ms var(--spring), box-shadow var(--dur-ui) var(--ease-out);
+}
+
+.vs-profile-row.is-active {
+  box-shadow: 3px 3px 0 var(--ink-shadow);
+}
+
+.vs-engine-badge {
+  border-radius: 4px;
+  text-transform: lowercase;
+  letter-spacing: 0.02em;
+}
+
 /* ---------- Reduced motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {

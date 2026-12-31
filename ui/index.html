@@ -825,7 +825,23 @@
                       <label class="field-label" for="vs-engine-select">Engine</label>
                       <select id="vs-engine-select" name="vs-engine" class="select-input">
                         <option value="sapi-dsp">sapi-dsp (Local SAPI + DSP)</option>
+                        <option value="kokoro">kokoro (Offline Neural 82M)</option>
                         <option value="edge-tts">edge-tts (Neural)</option>
+                      </select>
+                    </div>
+                    <div class="toolbar-field voice-field is-hidden" id="vs-kokoro-voice-field">
+                      <label class="field-label" for="vs-kokoro-voice-select">Offline voice</label>
+                      <select id="vs-kokoro-voice-select" name="vs-kokoro-voice" class="select-input">
+                        <option value="af_heart">af_heart (US warm)</option>
+                        <option value="af_bella">af_bella (US bright)</option>
+                        <option value="af_sarah">af_sarah (US crisp)</option>
+                        <option value="af_sky">af_sky (US airy)</option>
+                        <option value="af_nova">af_nova (US calm)</option>
+                        <option value="af_nicole">af_nicole (US soft)</option>
+                        <option value="bf_emma">bf_emma (UK clear)</option>
+                        <option value="am_adam">am_adam (US deep)</option>
+                        <option value="am_michael">am_michael (US neutral)</option>
+                        <option value="bm_george">bm_george (UK warm)</option>
                       </select>
                     </div>
                     <div class="toolbar-field voice-field is-hidden" id="vs-edge-voice-field">

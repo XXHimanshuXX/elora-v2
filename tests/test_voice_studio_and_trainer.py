@@ -69,6 +69,42 @@ class VoiceStudioTests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["engine"], "sapi")
 
+    def test_kokoro_engine_success_and_three_tier_fallback(self) -> None:
+        from unittest import mock
+
+        voice_studio.save_profile(
+            {"name": "ELORA Kokoro", "slug": "elora-kokoro", "engine": "kokoro", "kokoro_voice": "af_heart", "activate": True},
+            self.profiles_path,
+        )
+        samples = self.root / "samples"
+
+        def fake_wav(text, out_wav, profile):
+            out_wav.parent.mkdir(parents=True, exist_ok=True)
+            out_wav.write_bytes(b"RIFF" + b"\x00" * 100)
+            return {"ok": True, "path": str(out_wav), "bytes": 104}
+
+        with mock.patch.object(voice_studio, "_render_kokoro_wav", side_effect=fake_wav), \
+             mock.patch.object(voice_studio.shutil, "which", return_value=None):
+            ok_res = voice_studio.synthesize_profile("hello", slug="elora-kokoro", profiles_path=self.profiles_path, samples_dir=samples)
+        self.assertTrue(ok_res["ok"])
+        self.assertEqual(ok_res["engine"], "kokoro")
+
+        with mock.patch.object(voice_studio, "_render_kokoro_wav", return_value={"ok": False, "error_code": "kokoro_unavailable"}), \
+             mock.patch.object(voice_studio, "_has_module", return_value=True), \
+             mock.patch.object(voice_studio, "_render_edge_tts_wav", side_effect=fake_wav), \
+             mock.patch.object(voice_studio.shutil, "which", return_value=None):
+            edge_res = voice_studio.synthesize_profile("hello", slug="elora-kokoro", profiles_path=self.profiles_path, samples_dir=samples)
+        self.assertTrue(edge_res["ok"])
+        self.assertEqual(edge_res["engine"], "edge-tts")
+
+        with mock.patch.object(voice_studio, "_render_kokoro_wav", return_value={"ok": False, "error_code": "kokoro_unavailable"}), \
+             mock.patch.object(voice_studio, "_render_edge_tts_wav", return_value={"ok": False, "error_code": "offline"}), \
+             mock.patch.object(voice_studio, "_render_sapi_wav", side_effect=fake_wav), \
+             mock.patch.object(voice_studio.shutil, "which", return_value=None):
+            sapi_res = voice_studio.synthesize_profile("hello", slug="elora-kokoro", profiles_path=self.profiles_path, samples_dir=samples)
+        self.assertTrue(sapi_res["ok"])
+        self.assertEqual(sapi_res["engine"], "sapi")
+
     def test_ffmpeg_filter_builds_pitch_eq_and_loudnorm(self) -> None:
         af = voice_studio.build_ffmpeg_filter({"pitch_semitones": 2.0, "warmth_db": 3.0, "presence_db": 2.5})
         self.assertIn("asetrate=22050*", af)

@@ -33,6 +33,8 @@ from elora import voice as base_voice
 _ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROFILES_PATH = _ROOT / "state" / "voice_profiles.json"
 DEFAULT_SAMPLES_DIR = _ROOT / "state" / "voice_samples"
+DEFAULT_KOKORO_MODEL = Path(r"D:\Models\kokoro\kokoro-v1.0.int8.onnx")
+DEFAULT_KOKORO_VOICES = Path(r"D:\Models\kokoro\voices-v1.0.bin")
 _SLUG_RE = re.compile(r"[^a-z0-9-]+")
 _CREATE_NO_WINDOW = 0x08000000
 
@@ -179,12 +181,21 @@ def _write_store(data: dict[str, Any], path: Path | None = None) -> None:
     os.replace(tmp, target)
 
 
+def _kokoro_paths() -> tuple[Path, Path]:
+    model = Path(os.environ.get("ELORA_KOKORO_MODEL", "").strip() or str(DEFAULT_KOKORO_MODEL))
+    voices = Path(os.environ.get("ELORA_KOKORO_VOICES", "").strip() or str(DEFAULT_KOKORO_VOICES))
+    return model, voices
+
+
 def list_engines() -> dict[str, bool]:
     """Detect available local synthesis backends honestly."""
+    model, voices = _kokoro_paths()
+    kokoro_ready = _has_module("kokoro_onnx") and model.is_file() and voices.is_file()
     return {
         "sapi": sys.platform == "win32",
         "ffmpeg_dsp": bool(shutil.which("ffmpeg")),
         "edge_tts": _has_module("edge_tts"),
+        "kokoro": kokoro_ready,
         "piper": _has_module("piper"),
     }
 
@@ -225,6 +236,7 @@ def save_profile(spec: dict[str, Any], path: Path | None = None) -> dict[str, An
         "engine": str(spec.get("engine") or "sapi-dsp").strip()[:24],
         "base_voice": str(spec.get("base_voice") or "").strip()[:160],
         "edge_voice": str(spec.get("edge_voice") or "").strip()[:80],
+        "kokoro_voice": str(spec.get("kokoro_voice") or "").strip()[:48],
         "rate": int(round(_clamp_num(spec.get("rate", 0), -10, 10, 0))),
         "pitch_semitones": round(_clamp_num(spec.get("pitch_semitones", 0.0), -6.0, 6.0, 0.0), 2),
         "warmth_db": round(_clamp_num(spec.get("warmth_db", 0.0), -6.0, 9.0, 0.0), 1),
@@ -299,17 +311,18 @@ def get_active_profile(path: Path | None = None, slug: str | None = None) -> dic
     return state["profiles"][0]
 
 
-def build_ffmpeg_filter(profile: dict[str, Any]) -> str:
+def build_ffmpeg_filter(profile: dict[str, Any], sample_rate: int = 22050) -> str:
     """Build deterministic ffmpeg vocal-shaping filter chain for a voice profile."""
     pitch = _clamp_num(profile.get("pitch_semitones", 0.0), -6.0, 6.0, 0.0)
     warmth = _clamp_num(profile.get("warmth_db", 0.0), -6.0, 9.0, 0.0)
     presence = _clamp_num(profile.get("presence_db", 0.0), -6.0, 9.0, 0.0)
+    sr = max(8000, min(48000, int(sample_rate)))
     filters: list[str] = []
     if abs(pitch) >= 0.05:
         ratio = round(2.0 ** (pitch / 12.0), 4)
         inv = round(1.0 / ratio, 4)
-        # Pitch shift preserving tempo via asetrate + atempo + resample.
-        filters.append(f"asetrate=22050*{ratio},aresample=22050,atempo={max(0.5, min(2.0, inv))}")
+        # Normalize input rate first (e.g. Kokoro 24kHz) so pitch shift + tempo stay accurate.
+        filters.append(f"aresample={sr},asetrate={sr}*{ratio},aresample={sr},atempo={max(0.5, min(2.0, inv))}")
     if abs(warmth) >= 0.1:
         filters.append(f"equalizer=f=180:width_type=o:width=1.4:g={warmth}")
     if abs(presence) >= 0.1:
@@ -388,6 +401,51 @@ def _render_sapi_wav(text: str, out_wav: Path, profile: dict[str, Any]) -> dict[
     return {"ok": True, "path": str(out_wav), "bytes": out_wav.stat().st_size}
 
 
+def _render_kokoro_wav(text: str, out_wav: Path, profile: dict[str, Any]) -> dict[str, Any]:
+    """Render 100% offline neural speech via kokoro-onnx in a short-lived subprocess.
+
+    Running ONNX Runtime in a child process guarantees its memory is returned to
+    the OS immediately after synthesis (safe on 8 GB RAM hosts).
+    """
+    model, voices = _kokoro_paths()
+    if not _has_module("kokoro_onnx") or not model.is_file() or not voices.is_file():
+        return {"ok": False, "error_code": "kokoro_unavailable"}
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    voice_name = str(profile.get("kokoro_voice") or "af_heart").strip() or "af_heart"
+    rate_int = int(round(_clamp_num(profile.get("rate", 0), -10, 10, 0)))
+    speed = round(max(0.7, min(1.35, 1.0 + rate_int * 0.05)), 2)
+    payload = json.dumps(
+        {"text": text, "out": str(out_wav), "model": str(model), "voices": str(voices), "voice": voice_name, "speed": speed},
+        ensure_ascii=True,
+    )
+    child_code = (
+        "import json, sys, wave, numpy as np\n"
+        "from kokoro_onnx import Kokoro\n"
+        "cfg = json.loads(sys.stdin.read())\n"
+        "k = Kokoro(cfg['model'], cfg['voices'])\n"
+        "samples, sr = k.create(cfg['text'], voice=cfg['voice'], speed=cfg['speed'], lang='en-us')\n"
+        "pcm = np.clip(samples * 32767.0, -32768, 32767).astype('<i2')\n"
+        "with wave.open(cfg['out'], 'wb') as wf:\n"
+        "    wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(int(sr)); wf.writeframes(pcm.tobytes())\n"
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", child_code],
+            input=payload,
+            capture_output=True,
+            text=True,
+            timeout=60.0,
+            creationflags=_CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error_code": "kokoro_timeout"}
+    except OSError as exc:
+        return {"ok": False, "error_code": type(exc).__name__}
+    if proc.returncode != 0 or not out_wav.is_file() or out_wav.stat().st_size <= 44:
+        return {"ok": False, "error_code": "kokoro_render_failed"}
+    return {"ok": True, "path": str(out_wav), "bytes": out_wav.stat().st_size, "engine": "kokoro", "voice": voice_name}
+
+
 def _render_edge_tts_wav(text: str, out_wav: Path, profile: dict[str, Any]) -> dict[str, Any]:
     """Render neural speech via optional edge-tts + ffmpeg to 22.05kHz mono WAV."""
     if not _has_module("edge_tts"):
@@ -456,15 +514,19 @@ def synthesize_profile(
 
     with _RENDER_LOCK:
         used_engine = "sapi"
-        want_edge = str(profile.get("engine") or "").strip().lower() in ("edge-tts", "edge", "neural")
-        if want_edge and _has_module("edge_tts"):
+        want_eng = str(profile.get("engine") or "").strip().lower()
+        raw_res: dict[str, Any] = {"ok": False}
+        if want_eng in ("kokoro", "kokoro-onnx", "offline-neural"):
+            raw_res = _render_kokoro_wav(clean, raw_wav, profile)
+            if raw_res.get("ok"):
+                used_engine = "kokoro"
+        if not raw_res.get("ok") and want_eng in ("edge-tts", "edge", "neural", "kokoro", "kokoro-onnx", "offline-neural") and _has_module("edge_tts"):
             raw_res = _render_edge_tts_wav(clean, raw_wav, profile)
             if raw_res.get("ok"):
                 used_engine = "edge-tts"
-            else:
-                raw_res = _render_sapi_wav(clean, raw_wav, profile)
-        else:
+        if not raw_res.get("ok"):
             raw_res = _render_sapi_wav(clean, raw_wav, profile)
+            used_engine = "sapi"
         if not raw_res.get("ok"):
             return raw_res
 

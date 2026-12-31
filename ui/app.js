@@ -3329,6 +3329,8 @@
   const vsCreateForm = document.getElementById("vs-create-form");
   const vsNameInput = document.getElementById("vs-name-input");
   const vsEngineSelect = document.getElementById("vs-engine-select");
+  const vsKokoroVoiceField = document.getElementById("vs-kokoro-voice-field");
+  const vsKokoroVoiceSelect = document.getElementById("vs-kokoro-voice-select");
   const vsEdgeVoiceField = document.getElementById("vs-edge-voice-field");
   const vsEdgeVoiceSelect = document.getElementById("vs-edge-voice-select");
   const vsPitchRange = document.getElementById("vs-pitch-range");
@@ -3341,8 +3343,9 @@
   const vsRateVal = document.getElementById("vs-rate-val");
 
   function syncVsEngineFields() {
-    if (!vsEngineSelect || !vsEdgeVoiceField) return;
-    vsEdgeVoiceField.classList.toggle("is-hidden", vsEngineSelect.value !== "edge-tts");
+    if (!vsEngineSelect) return;
+    if (vsKokoroVoiceField) vsKokoroVoiceField.classList.toggle("is-hidden", vsEngineSelect.value !== "kokoro");
+    if (vsEdgeVoiceField) vsEdgeVoiceField.classList.toggle("is-hidden", vsEngineSelect.value !== "edge-tts");
   }
   if (vsEngineSelect) {
     vsEngineSelect.addEventListener("change", syncVsEngineFields);
@@ -3380,21 +3383,30 @@
       const eng = d.engines || {};
       if (vsEnginesNote) {
         const activeEng = [
+          eng.kokoro ? "kokoro (offline 82M)" : null,
+          eng.edge_tts ? "edge-tts" : null,
           eng.sapi ? "SAPI" : null,
           eng.ffmpeg_dsp ? "ffmpeg DSP" : null,
-          eng.edge_tts ? "edge-tts" : null,
           eng.piper ? "piper" : null,
         ].filter(Boolean).join(" + ") || "No local engine";
         vsEnginesNote.textContent = `Active synthesis stack: ${activeEng}`;
       }
       if (vsEngineSelect) {
+        const kokoroOpt = Array.from(vsEngineSelect.options).find((o) => o.value === "kokoro");
+        if (kokoroOpt) {
+          kokoroOpt.disabled = !eng.kokoro;
+          kokoroOpt.textContent = eng.kokoro ? "kokoro (Offline Neural 82M)" : "kokoro (model missing)";
+        }
+        if (!eng.kokoro && vsEngineSelect.value === "kokoro") {
+          vsEngineSelect.value = eng.edge_tts ? "edge-tts" : "sapi-dsp";
+        }
         const edgeOpt = Array.from(vsEngineSelect.options).find((o) => o.value === "edge-tts");
         if (edgeOpt) {
           edgeOpt.disabled = !eng.edge_tts;
           edgeOpt.textContent = eng.edge_tts ? "edge-tts (Neural)" : "edge-tts (not installed)";
         }
         if (!eng.edge_tts && vsEngineSelect.value === "edge-tts") {
-          vsEngineSelect.value = "sapi-dsp";
+          vsEngineSelect.value = eng.kokoro ? "kokoro" : "sapi-dsp";
         }
         syncVsEngineFields();
       }
@@ -3412,7 +3424,13 @@
         const engBadge = document.createElement("span");
         engBadge.className = "vs-engine-badge";
         const engName = p.engine || "sapi-dsp";
-        engBadge.textContent = engName === "edge-tts" && p.edge_voice ? `edge-tts · ${p.edge_voice}` : engName;
+        if (engName === "kokoro" && p.kokoro_voice) {
+          engBadge.textContent = `kokoro · ${p.kokoro_voice}`;
+        } else if (engName === "edge-tts" && p.edge_voice) {
+          engBadge.textContent = `edge-tts · ${p.edge_voice}`;
+        } else {
+          engBadge.textContent = engName;
+        }
         nm.appendChild(engBadge);
         const spec = document.createElement("div");
         spec.className = "vs-profile-spec";
@@ -3537,7 +3555,9 @@
           rate: vsRateRange ? Number(vsRateRange.value) : 0,
           activate: true,
         };
-        if (selectedEngine === "edge-tts" && vsEdgeVoiceSelect) {
+        if (selectedEngine === "kokoro" && vsKokoroVoiceSelect) {
+          bodyObj.kokoro_voice = vsKokoroVoiceSelect.value;
+        } else if (selectedEngine === "edge-tts" && vsEdgeVoiceSelect) {
           bodyObj.edge_voice = vsEdgeVoiceSelect.value;
         }
         const res = await apiJson("/api/voice/studio/save", {
