@@ -3387,6 +3387,7 @@
           eng.edge_tts ? "edge-tts" : null,
           eng.sapi ? "SAPI" : null,
           eng.ffmpeg_dsp ? "ffmpeg DSP" : null,
+          eng.vosk_stt ? "vosk STT" : null,
           eng.piper ? "piper" : null,
         ].filter(Boolean).join(" + ") || "No local engine";
         vsEnginesNote.textContent = `Active synthesis stack: ${activeEng}`;

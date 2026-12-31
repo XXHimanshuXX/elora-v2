@@ -188,7 +188,9 @@ def _kokoro_paths() -> tuple[Path, Path]:
 
 
 def list_engines() -> dict[str, bool]:
-    """Detect available local synthesis backends honestly."""
+    """Detect available local synthesis & offline STT backends honestly."""
+    from elora import offline_stt
+
     model, voices = _kokoro_paths()
     kokoro_ready = _has_module("kokoro_onnx") and model.is_file() and voices.is_file()
     return {
@@ -196,6 +198,7 @@ def list_engines() -> dict[str, bool]:
         "ffmpeg_dsp": bool(shutil.which("ffmpeg")),
         "edge_tts": _has_module("edge_tts"),
         "kokoro": kokoro_ready,
+        "vosk_stt": offline_stt.is_available(),
         "piper": _has_module("piper"),
     }
 
