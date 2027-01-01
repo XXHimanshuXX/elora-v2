@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="elora-token" content="__ELORA_TOKEN__">
+  <title>ELORA // Spatial Bench v2</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/v2.css">
+</head>
+<body data-state="standby" data-gate="safe" data-grant="locked" data-stale="false">
+  <a class="skip-link" href="#spatial-stage">Skip to spatial bench</a>
+
+  <!-- VESSEL: thin full-width light band carrying ELORA presence -->
+  <header class="vessel-band" id="vessel-band" aria-label="ELORA presence band">
+    <div class="vessel-meter" id="vessel-meter" aria-hidden="true"></div>
+    <div class="vessel-inner">
+      <div class="vessel-id">
+        <span class="led led-live" id="vessel-led" aria-hidden="true"></span>
+        <span class="brand-mark">ELORA</span>
+        <span class="brand-ver">V2 // BENCH</span>
+        <span class="state-stamp" id="state-stamp" role="status" aria-live="polite" aria-atomic="true">待機 // STANDBY</span>
+        <span class="stale-badge is-hidden" id="stale-badge">STALE // —</span>
+      </div>
+
+      <!-- MAGI: strictly separated two-track authority plaque -->
+      <div class="magi-plaque" aria-label="Authority plaque">
+        <button type="button" class="magi-slot" id="gate-toggle" data-track="gate" title="Toggle ephemeral desktop gate (session only)">
+          <span class="slot-key">GATE</span>
+          <span class="slot-val" id="gate-val">SAFE</span>
+        </button>
+        <div class="magi-slot" id="grant-slot" data-track="grant" title="Persisted authority.json (read-only from UI)">
+          <span class="slot-key">GRANT</span>
+          <span class="slot-val" id="grant-val">LOCKED</span>
+        </div>
+      </div>
+
+      <div class="vessel-actions">
+        <button type="button" class="keycap" id="cmd-btn" title="Command palette (Ctrl+K)">CMD <kbd>Ctrl+K</kbd></button>
+        <a class="keycap" href="/" title="Open classic fallback UI">CLASSIC</a>
+        <button type="button" class="halt-btn" id="halt-btn" title="Instant Halt (Alt+Shift+H)">停止 // HALT</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ORGAN TRAYS (Teenage Engineering keycaps along top) -->
+  <nav class="organ-trays" id="organ-trays" aria-label="System organs">
+    <button type="button" class="tray-key is-active" data-organ="desktop">
+      <span class="tray-bar" aria-hidden="true"></span>
+      <span class="tray-idx">01</span>
+      <span class="tray-name">DESKTOP</span>
+      <span class="tray-readout" id="tray-desktop">—</span>
+    </button>
+    <button type="button" class="tray-key" data-organ="host">
+      <span class="tray-bar" aria-hidden="true"></span>
+      <span class="tray-idx">02</span>
+      <span class="tray-name">HOST</span>
+      <span class="tray-readout" id="tray-host">—</span>
+    </button>
+    <button type="button" class="tray-key" data-organ="route">
+      <span class="tray-bar" aria-hidden="true"></span>
+      <span class="tray-idx">03</span>
+      <span class="tray-name">ROUTE</span>
+      <span class="tray-readout" id="tray-route">—</span>
+    </button>
+    <button type="button" class="tray-key" data-organ="voice">
+      <span class="tray-bar" aria-hidden="true"></span>
+      <span class="tray-idx">04</span>
+      <span class="tray-name">VOICE</span>
+      <span class="tray-readout" id="tray-voice">—</span>
+    </button>
+    <button type="button" class="tray-key" data-organ="self">
+      <span class="tray-bar" aria-hidden="true"></span>
+      <span class="tray-idx">05</span>
+      <span class="tray-name">SELF</span>
+      <span class="tray-readout" id="tray-self">—</span>
+    </button>
+  </nav>
+
+  <!-- MAIN BENCH LAYOUT -->
+  <div class="bench-layout">
+    <!-- 3D SPATIAL WORK SURFACE -->
+    <main class="spatial-viewport" id="spatial-stage" tabindex="-1">
+      <div class="camera-rig" id="camera-rig">
+        <!-- z: -260px polar radar grid -->
+        <div class="layer-grid" aria-hidden="true">
+          <svg class="radar-grid-svg" viewBox="0 0 800 500" preserveAspectRatio="xMidYMid meet">
+            <line x1="0" y1="250" x2="800" y2="250" class="grid-hairline"/>
+            <line x1="400" y1="0" x2="400" y2="500" class="grid-hairline"/>
+            <circle cx="400" cy="250" r="100" class="grid-hairline"/>
+            <circle cx="400" cy="250" r="185" class="grid-hairline"/>
+            <circle cx="400" cy="250" r="270" class="grid-hairline"/>
+            <line x1="120" y1="440" x2="680" y2="440" class="grid-datum"/>
+            <text x="124" y="432" class="grid-label">Z-260 // DATUM</text>
+            <text x="615" y="432" class="grid-label">1100PX PERSP</text>
+          </svg>
+        </div>
+
+        <!-- z: -120px math-projected 3D orbital SVG core -->
+        <div class="layer-core" id="layer-core" aria-hidden="true">
+          <svg class="orbital-svg" id="orbital-svg" viewBox="0 0 380 380">
+            <g id="ring-outer"></g>
+            <g id="ring-mid"></g>
+            <g id="ring-inner">
+              <circle cx="190" cy="190" r="48" class="core-ring-base"/>
+              <path id="ram-arc" class="core-ram-arc" d=""/>
+              <line x1="136" y1="190" x2="148" y2="190" class="core-tick"/>
+              <line x1="232" y1="190" x2="244" y2="190" class="core-tick"/>
+              <line x1="190" y1="136" x2="190" y2="148" class="core-tick"/>
+              <line x1="190" y1="232" x2="190" y2="244" class="core-tick"/>
+              <text x="190" y="187" text-anchor="middle" class="core-readout-lg" id="core-state-txt">STBY</text>
+              <text x="190" y="203" text-anchor="middle" class="core-readout-sm" id="core-ram-txt">— MB</text>
+            </g>
+          </svg>
+        </div>
+
+        <!-- z: -40px to +20px real open Windows radar panes -->
+        <div class="layer-radar" id="window-radar" aria-label="Live 3D Window Radar"></div>
+      </div>
+
+      <!-- Focused Organ Readout Strip (anchored cleanly at bottom of stage) -->
+      <section class="organ-deck" id="organ-deck" aria-live="polite">
+        <div class="organ-deck-head">
+          <span class="deck-title" id="deck-title">01 // DESKTOP RADAR</span>
+          <div class="deck-actions">
+            <button type="button" class="keycap-sm" id="refresh-wins-btn">SCAN WINDOWS</button>
+            <button type="button" class="keycap-sm" id="wave-btn">WAVE</button>
+            <button type="button" class="keycap-sm" id="voice-test-btn">TEST VOICE</button>
+          </div>
+        </div>
+        <div class="organ-deck-body" id="organ-deck-body">
+          <p class="mono-dim">Waiting for live snapshot…</p>
+        </div>
+      </section>
+
+      <!-- Live alerts bar (real findings only) -->
+      <div class="alert-strip is-hidden" id="alert-strip" role="alert"></div>
+
+      <!-- Command bar (runs real /api/chat/stream agent mode) -->
+      <form class="bench-cmd" id="bench-cmd-form" autocomplete="off">
+        <span class="cmd-prompt" aria-hidden="true">&gt;_</span>
+        <input id="bench-cmd-input" type="text" class="cmd-input" placeholder="Command ELORA…" aria-label="Command ELORA">
+        <select id="bench-lane" class="cmd-lane" aria-label="Model lane">
+          <option value="fast">fast</option>
+          <option value="coding">coding</option>
+          <option value="reasoning">reasoning</option>
+          <option value="vision">vision</option>
+        </select>
+        <button type="submit" class="keycap-submit" id="bench-send-btn">SEND</button>
+      </form>
+    </main>
+
+    <!-- RIGHT: VERTICAL EXECUTION TIMELINE RAIL (Strip-chart) -->
+    <aside class="timeline-rail" id="timeline-rail" aria-label="Execution Timeline Rail">
+      <div class="rail-head">
+        <span class="rail-title">EXEC // TIMELINE</span>
+        <span class="rail-meta" id="rail-cursor-txt">cursor —</span>
+      </div>
+      <div class="stage-strip" id="stage-strip">
+        <div class="stage-cursor" id="stage-cursor" aria-hidden="true"></div>
+        <div class="stage-node" data-stage="intent"><span class="stage-led"></span><span class="stage-lbl">INTENT</span><span class="stage-ms" id="ms-intent">—</span></div>
+        <div class="stage-node" data-stage="plan"><span class="stage-led"></span><span class="stage-lbl">PLAN</span><span class="stage-ms" id="ms-plan">—</span></div>
+        <div class="stage-node" data-stage="validate"><span class="stage-led"></span><span class="stage-lbl">VALIDATE</span><span class="stage-ms" id="ms-validate">—</span></div>
+        <div class="stage-node" data-stage="execute"><span class="stage-led"></span><span class="stage-lbl">EXECUTE</span><span class="stage-ms" id="ms-execute">—</span></div>
+        <div class="stage-node" data-stage="verify"><span class="stage-led"></span><span class="stage-lbl">VERIFY</span><span class="stage-ms" id="ms-verify">—</span></div>
+        <div class="stage-node" data-stage="judge"><span class="stage-led"></span><span class="stage-lbl">JUDGE</span><span class="stage-ms" id="ms-judge">—</span></div>
+      </div>
+
+      <div class="rail-subhead">
+        <span>TOOL TRACE &amp; EVENTS</span>
+        <span id="rail-reply-score">SCORE —</span>
+      </div>
+      <div class="rail-reply" id="rail-reply">Ready. Every event is live from /api/v2/stream.</div>
+      <div class="rail-events" id="rail-events"></div>
+    </aside>
+  </div>
+
+  <!-- Mobile bottom 56px thumb-reachable Halt bar -->
+  <div class="mobile-halt-dock">
+    <button type="button" class="halt-btn-mob" id="halt-btn-mob">停止 // HALT ELORA</button>
+  </div>
+
+  <!-- Ctrl+K Command Palette -->
+  <div class="palette-backdrop is-hidden" id="palette-backdrop" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div class="palette-box">
+      <div class="palette-head">
+        <input id="palette-input" type="text" class="palette-input" placeholder="Jump organ, switch lane, action…" autocomplete="off">
+        <button type="button" class="keycap-sm" id="palette-close">ESC</button>
+      </div>
+      <div class="palette-list" id="palette-list" role="listbox"></div>
+    </div>
+  </div>
+
+  <script src="/v2.js"></script>
+</body>
+</html>
