@@ -1120,6 +1120,32 @@ def _cmd_check(_args) -> int:
     return 0 if result.wasSuccessful() else 1
 
 
+def _cmd_hotkey(args: argparse.Namespace) -> int:
+    from elora.hotkey import HotkeyListener
+
+    state_dir = ROOT / "state"
+    listener = HotkeyListener(
+        state_dir=state_dir,
+        primary_chord=args.chord,
+        dry_run=bool(args.dry_run),
+        event_emit=lambda organ, etype, severity="info", payload=None, ttl_s=30: print(
+            json.dumps({"organ": organ, "type": etype, "severity": severity, "payload": payload or {}}, ensure_ascii=False),
+            flush=True,
+        ),
+    )
+    if not listener.start():
+        print(f"hotkey: failed to start ({listener.last_error})")
+        return 1
+    print(f"hotkey: active chord={listener.active_chord} dry_run={bool(args.dry_run)} (Ctrl+C to quit)")
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        listener.stop()
+
+
 def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     parser = argparse.ArgumentParser(prog="elora", description="ELORA v2 — lean stdlib AI orchestrator")
@@ -1237,6 +1263,10 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--timeout", type=float, default=30.0, help="Test timeout in seconds")
     p_build.add_argument("--debug-rounds", type=int, default=3, help="Model fix attempts on failing tests")
 
+    p_hk = sub.add_parser("hotkey", help="Run global Win32 hotkey + push-to-talk listener")
+    p_hk.add_argument("--chord", default="Ctrl+Alt+Space", help="Primary chord (fallback: Ctrl+Shift+Alt+E)")
+    p_hk.add_argument("--dry-run", action="store_true", help="Bind chord and log redacted context without mic capture")
+
     args = parser.parse_args(argv)
     dispatch = {
         "lanes": _cmd_lanes,
@@ -1259,6 +1289,7 @@ def main(argv: list[str] | None = None) -> int:
         "service": _cmd_service,
         "build": _cmd_build,
         "voice": _cmd_voice,
+        "hotkey": _cmd_hotkey,
     }
     try:
         return dispatch[args.cmd](args)
