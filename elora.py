@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import json
 import os
 import shutil
 import subprocess
@@ -1120,6 +1121,53 @@ def _cmd_check(_args) -> int:
     return 0 if result.wasSuccessful() else 1
 
 
+def _parse_kv_params(items: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for raw in items:
+        if "=" not in raw:
+            raise ValueError(f"Expected k=v for --param, got {raw!r}")
+        k, v = raw.split("=", 1)
+        out[k.strip()] = v
+    return out
+
+
+def _cmd_macro(args: argparse.Namespace) -> int:
+    from elora.authority import load_authority
+    from elora.macros import MacroEngine
+
+    eng = MacroEngine(ROOT, state_dir=ROOT / "state")
+    act = args.macro_action
+    if act == "list":
+        rows = eng.list_macros()
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    if not args.macro_name:
+        print("macro: <name> required")
+        return 2
+    if act == "preview":
+        res = eng.preview(args.macro_name, _parse_kv_params(args.param))
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    if act == "export-last":
+        res = eng.export_last(args.macro_name)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+    # run
+    from elora.config import load_policy
+
+    policy = load_policy(ROOT / "config" / "policy.json")
+    owner = load_authority(ROOT / "state" / "authority.json")
+    res = eng.run(
+        args.macro_name,
+        _parse_kv_params(args.param),
+        policy=policy,
+        owner_granted=bool(owner.get("granted")),
+        desktop_armed=bool(args.armed),
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
 def _cmd_hotkey(args: argparse.Namespace) -> int:
     from elora.hotkey import HotkeyListener
 
@@ -1267,6 +1315,12 @@ def main(argv: list[str] | None = None) -> int:
     p_hk.add_argument("--chord", default="Ctrl+Alt+Space", help="Primary chord (fallback: Ctrl+Shift+Alt+E)")
     p_hk.add_argument("--dry-run", action="store_true", help="Bind chord and log redacted context without mic capture")
 
+    p_mac = sub.add_parser("macro", help="List, preview, run, or export zero-token local macros")
+    p_mac.add_argument("macro_action", choices=["list", "preview", "run", "export-last"])
+    p_mac.add_argument("macro_name", nargs="?", default="")
+    p_mac.add_argument("--param", action="append", default=[], help="Macro parameter k=v (repeatable)")
+    p_mac.add_argument("--armed", action="store_true", help="Explicitly confirm desktop armed for mutating macros")
+
     args = parser.parse_args(argv)
     dispatch = {
         "lanes": _cmd_lanes,
@@ -1290,6 +1344,7 @@ def main(argv: list[str] | None = None) -> int:
         "build": _cmd_build,
         "voice": _cmd_voice,
         "hotkey": _cmd_hotkey,
+        "macro": _cmd_macro,
     }
     try:
         return dispatch[args.cmd](args)

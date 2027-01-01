@@ -1,0 +1,27 @@
+{
+  "name": "check_vitals",
+  "description": "Read-only system RAM and open window snapshot (zero tokens).",
+  "approved": true,
+  "triggers": [
+    "check vitals",
+    "system snapshot"
+  ],
+  "params": {},
+  "requires_armed": false,
+  "steps": [
+    {
+      "tool": "system.observe",
+      "args": {
+        "name": "ram"
+      },
+      "timeout_s": 5.0,
+      "on_error": "abort"
+    },
+    {
+      "tool": "desktop.windows",
+      "args": {},
+      "timeout_s": 5.0,
+      "on_error": "continue"
+    }
+  ]
+}
