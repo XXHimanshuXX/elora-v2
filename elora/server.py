@@ -1784,9 +1784,11 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             except ValueError:
                 max_seconds = 0.0
 
+            self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy", CSP_HEADER)
             self.send_header("Connection", "close")
@@ -1806,30 +1808,41 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
                 except OSError:
                     return False
 
+            def _make_hb(cur_s: dict[str, Any], seq_val: int) -> dict[str, Any]:
+                return {
+                    "id": self.server.event_bus.cursor(),
+                    "ts": round(time.time(), 3),
+                    "organ": "system",
+                    "type": "heartbeat",
+                    "severity": "info",
+                    "correlation_id": "",
+                    "payload": {
+                        "seq": seq_val,
+                        "state": cur_s["presence"]["state"],
+                        "stale": cur_s["stale"],
+                        "ram_free_mb": cur_s["host"]["ram_free_mb"],
+                        "interval_s": cur_s["telemetry_interval_s"],
+                    },
+                    "ttl_s": 30,
+                }
+
             snap = self._build_v2_snapshot()
             initial_seq = self.server.event_bus.current_seq
+            sent_backlog = False
             if cursor_hdr:
                 backlog, gap = self.server.event_bus.read_since(cursor_hdr)
-                if gap is not None and not _write_ev(gap):
-                    return
+                if gap is not None:
+                    sent_backlog = True
+                    if not _write_ev(gap):
+                        return
                 for ev in backlog:
+                    sent_backlog = True
                     if not _write_ev(ev):
                         return
                     if max_events > 0 and sent >= max_events:
                         return
-            else:
-                hb = self.server.event_bus.publish(
-                    "system",
-                    "heartbeat",
-                    payload={
-                        "seq": initial_seq,
-                        "state": snap["presence"]["state"],
-                        "stale": snap["stale"],
-                        "interval_s": snap["telemetry_interval_s"],
-                    },
-                    ttl_s=30,
-                )
-                if not _write_ev(hb):
+            if not sent_backlog:
+                if not _write_ev(_make_hb(snap, initial_seq)):
                     return
                 if max_events > 0 and sent >= max_events:
                     return
@@ -1857,23 +1870,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
                         if max_events > 0 and sent >= max_events:
                             return
                 else:
-                    hb = {
-                        "id": self.server.event_bus.cursor(),
-                        "ts": round(time.time(), 3),
-                        "organ": "system",
-                        "type": "heartbeat",
-                        "severity": "info",
-                        "correlation_id": "",
-                        "payload": {
-                            "seq": last_seq,
-                            "state": cur_snap["presence"]["state"],
-                            "stale": cur_snap["stale"],
-                            "ram_free_mb": cur_snap["host"]["ram_free_mb"],
-                            "interval_s": cur_snap["telemetry_interval_s"],
-                        },
-                        "ttl_s": 30,
-                    }
-                    if not _write_ev(hb):
+                    if not _write_ev(_make_hb(cur_snap, last_seq)):
                         return
         finally:
             self.server._stream_sem.release()
@@ -2993,7 +2990,7 @@ class EloraHTTPServer(ThreadingHTTPServer):
         self._acting_count = 0
         self._acting_tool = ""
         self._listening_count = 0
-        self._stream_sem = threading.BoundedSemaphore(4)
+        self._stream_sem = threading.BoundedSemaphore(12)
         self._pulse_lock = threading.Lock()
         self._pulse_cache: dict[str, Any] | None = None
         self._thread_sem = threading.BoundedSemaphore(max(1, int(self.limits.max_threads)))

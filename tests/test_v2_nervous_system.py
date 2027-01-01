@@ -361,6 +361,28 @@ class V2ServerContractTests(unittest.TestCase):
         gap_ev = json.loads(raw3.decode("utf-8").splitlines()[0])
         self.assertEqual(gap_ev["type"], "gap")
 
+    def test_stream_flushes_immediate_heartbeat_even_at_head_cursor(self) -> None:
+        head_cursor = self.server.event_bus.cursor()
+        hdrs = self._auth_headers()
+        hdrs["Last-Event-ID"] = head_cursor
+        t0 = time.monotonic()
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=6)
+        try:
+            conn.request("GET", "/api/v2/stream?max_events=2&max_seconds=4.5", headers=hdrs)
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.getheader("X-Accel-Buffering"), "no")
+            first_line = resp.fp.readline().decode("utf-8").strip()
+            first_ms = (time.monotonic() - t0) * 1000.0
+            self.assertLess(first_ms, 500.0)
+            first_ev = json.loads(first_line)
+            self.assertEqual(first_ev["type"], "heartbeat")
+            second_line = resp.fp.readline().decode("utf-8").strip()
+            second_ev = json.loads(second_line)
+            self.assertEqual(second_ev["type"], "heartbeat")
+        finally:
+            conn.close()
+
     def test_halt_is_fast_idempotent_stops_voice_disarms_and_keeps_server_alive(self) -> None:
         state_dir = self.root / "state"
         self.server.desktop_gate.arm(by="owner")

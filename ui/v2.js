@@ -83,6 +83,7 @@
   let activeOrgan = "";
   let lastCursor = "";
   let lastEventWallMs = Date.now();
+  let lastHeartbeatAt = Date.now();
   let streamAbort = null;
   let streamRetryMs = 1000;
   let authDead = false;
@@ -94,6 +95,7 @@
   let tapeEntries = [];
   let toolTrace = [];
   let signalPulses = [];
+  let shockwaves = [];
   let paneAnchors = [];
   let stageW = 1136;
   let stageH = 824;
@@ -106,6 +108,7 @@
   let simTime = 0;
   let gyroAngle = 0;
   let blipAngle = 0;
+  let sweepAngle = 0;
   let prevRamStr = "";
   let sfxEnabled = true;
   try {
@@ -130,16 +133,24 @@
   const springs = {
     parX: createSpring(0, 8.5),
     parY: createSpring(0, 8.5),
+    gimbalX: createSpring(0, 6.2),
+    gimbalY: createSpring(0, 6.2),
     wake: createSpring(REDUCED ? 1 : 0, 7.2),
     pulse: createSpring(0, 11),
     recoil: createSpring(1, 14),
-    spinRate: createSpring(0.18, 5.5),
-    waveAmp: createSpring(3.2, 6.5),
+    spinRate: createSpring(0.68, 5.5),
+    waveAmp: createSpring(3.4, 6.5),
     vessel: createSpring(0.32, 9.5),
     armedMix: createSpring(0, 6.0),
     amberMix: createSpring(0, 6.0),
   };
   springs.wake.target = 1;
+
+  function spawnShockwave(color) {
+    if (REDUCED) return;
+    shockwaves.push({ t: 0, dur: 0.95, color: color || accentHex(currentState()) });
+    if (shockwaves.length > 4) shockwaves.shift();
+  }
 
   function triggerRecoil() {
     if (REDUCED) return;
@@ -588,28 +599,56 @@
       }
     }
 
+    // --- Radar Sweep Beam (~10s/rev) with soft fading angular phosphor trail ---
+    if (!frozen && wake > 0.55) {
+      const trailSegs = 20;
+      const trailArc = 0.85;
+      for (let i = 0; i < trailSegs; i++) {
+        const f = i / trailSegs;
+        const a0 = sweepAngle - trailArc * (1 - f);
+        const a1 = sweepAngle - trailArc * (1 - (i + 1) / trailSegs);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, r - 2, a0, a1);
+        ctx.closePath();
+        ctx.fillStyle = accent;
+        ctx.globalAlpha = 0.012 + f * f * 0.085;
+        ctx.fill();
+      }
+      ctx.globalAlpha = 0.65 * wake;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(sweepAngle) * (r - 2), Math.sin(sweepAngle) * (r - 2));
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
     // Sweeping daemon heartbeat blip along the outer vernier ring
     if (!frozen && wake > 0.6) {
       const bx = Math.cos(blipAngle) * r;
       const by = Math.sin(blipAngle) * r;
       ctx.strokeStyle = accent;
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.arc(0, 0, r, blipAngle - 0.14, blipAngle);
+      ctx.arc(0, 0, r, blipAngle - 0.18, blipAngle);
       ctx.stroke();
       ctx.fillStyle = PALETTE.bone;
       ctx.beginPath();
-      ctx.arc(bx, by, 2.6 + Math.max(0, pulse * 1.4), 0, Math.PI * 2);
+      ctx.arc(bx, by, 2.8 + Math.max(0, pulse * 1.4), 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // --- Layer 2: 3D-Projected Gyroscopic Rings (depth-sorted opacity + orbital nodes) ---
+    // --- Layer 2: Continuous 3D Gyroscope + Cursor-Tracking Gimbal + Orbital Nodes ---
     const isLocked = st === "armed" || st === "alert" || isDangerMode();
     const gScale = r * 0.84;
+    const gx = springs.gimbalX.x;
+    const gy = springs.gimbalY.x;
     const rings = [
-      { rad: gScale * 1.0, rx: 1.18 + (1 - wake) * 0.5, ry: 0.24, rz: gyroAngle * (isLocked ? 0.12 : 0.45), segs: 56, col: accent, node: true },
-      { rad: gScale * 0.87, rx: 0.90, ry: -0.62 - (1 - wake) * 0.4, rz: -gyroAngle * (isLocked ? 0.08 : 0.72), segs: 48, col: PALETTE.slate, node: true },
-      { rad: gScale * 0.74, rx: 0.42, ry: 1.05, rz: gyroAngle * (isLocked ? 0.05 : 1.08), segs: 44, col: PALETTE.bone, node: false },
+      { rad: gScale * 1.0, rx: 1.16 + gy + (1 - wake) * 0.5, ry: 0.24 + gx, rz: gyroAngle * (isLocked ? 0.55 : 0.78), segs: 56, col: accent, nodeCol: PALETTE.bone, nodes: 2, nSpeed: 1.15 },
+      { rad: gScale * 0.87, rx: 0.88 + gy * 0.9, ry: -0.62 + gx - (1 - wake) * 0.4, rz: -gyroAngle * (isLocked ? 0.72 : 1.05), segs: 48, col: PALETTE.ice, nodeCol: PALETTE.ice, nodes: 2, nSpeed: -1.45 },
+      { rad: gScale * 0.74, rx: 0.42 + gy * 1.1, ry: 1.04 + gx * 0.85, rz: gyroAngle * (isLocked ? 0.85 : 1.38), segs: 44, col: PALETTE.bone, nodeCol: PALETTE.bone, nodes: 2, nSpeed: 1.85 },
     ];
     for (const rg of rings) {
       let prev = null;
@@ -619,8 +658,8 @@
         if (prev) {
           const depth = Math.max(0, Math.min(1, (p.z + rg.rad) / (rg.rad * 2)));
           ctx.strokeStyle = rg.col;
-          ctx.globalAlpha = (0.14 + depth * 0.48) * alphaScale * wake;
-          ctx.lineWidth = 0.8 + depth * 0.9;
+          ctx.globalAlpha = (0.16 + depth * 0.56) * alphaScale * wake;
+          ctx.lineWidth = 0.85 + depth * 1.05;
           ctx.beginPath();
           ctx.moveTo(prev.x, prev.y);
           ctx.lineTo(p.x, p.y);
@@ -628,17 +667,36 @@
         }
         prev = p;
       }
-      if (rg.node && !frozen) {
-        const na = gyroAngle * 1.4;
-        const np = proj3D(Math.cos(na) * rg.rad, Math.sin(na) * rg.rad, 0, rg.rx, rg.ry, rg.rz, 520);
-        ctx.globalAlpha = 0.9 * alphaScale * wake;
-        ctx.fillStyle = PALETTE.bone;
-        ctx.beginPath();
-        ctx.arc(np.x, np.y, 2.2, 0, Math.PI * 2);
-        ctx.fill();
+      if (!frozen) {
+        for (let n = 0; n < rg.nodes; n++) {
+          const na = gyroAngle * rg.nSpeed + n * Math.PI;
+          const np = proj3D(Math.cos(na) * rg.rad, Math.sin(na) * rg.rad, 0, rg.rx, rg.ry, rg.rz, 520);
+          const ndepth = Math.max(0, Math.min(1, (np.z + rg.rad) / (rg.rad * 2)));
+          ctx.globalAlpha = (0.35 + ndepth * 0.65) * alphaScale * wake;
+          ctx.fillStyle = ndepth > 0.55 ? PALETTE.bone : rg.nodeCol;
+          ctx.beginPath();
+          ctx.arc(np.x, np.y, 1.5 + ndepth * 2.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
     ctx.globalAlpha = 1;
+
+    // --- Live Heartbeat Shockwaves (expanding rings on stream heartbeats & daemon ticks) ---
+    if (shockwaves.length) {
+      for (const sw of shockwaves) {
+        const u = Math.min(1, sw.t);
+        const eased = 1 - Math.pow(1 - u, 3);
+        const sr = r * (0.45 + 0.74 * eased);
+        ctx.globalAlpha = (1 - u) * 0.58;
+        ctx.strokeStyle = sw.color;
+        ctx.lineWidth = 1.8 * (1 - u * 0.5);
+        ctx.beginPath();
+        ctx.arc(0, 0, sr, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
 
     // Quiet optical core backing hub so focal readout & sparkline stay razor legible
     const hub = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.47 * wake);
@@ -819,6 +877,7 @@
   function renderFrame(now) {
     rafId = 0;
     if (document.hidden) return;
+    window.__eloraRafCount = (window.__eloraRafCount || 0) + 1;
     const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameMs) / 1000));
     lastFrameMs = now;
 
@@ -829,11 +888,13 @@
 
     springs.armedMix.target = isDangerMode() ? 1 : 0;
     springs.amberMix.target = (!isDangerMode() && (activeSpin || st === "healing")) ? 1 : 0;
-    springs.spinRate.target = frozen ? 0 : activeSpin ? 0.92 : isDangerMode() ? 0.08 : 0.22;
-    springs.waveAmp.target = frozen ? 0 : voiceLive ? 7.8 : activeSpin ? 5.2 : 2.8;
+    springs.spinRate.target = frozen ? 0 : activeSpin ? 1.35 : isDangerMode() ? 0.44 : 0.68;
+    springs.waveAmp.target = frozen ? 0 : voiceLive ? 8.2 : activeSpin ? 5.6 : 3.2;
 
     const px = stepSpring(springs.parX, dt);
     const py = stepSpring(springs.parY, dt);
+    stepSpring(springs.gimbalX, dt);
+    stepSpring(springs.gimbalY, dt);
     stepSpring(springs.wake, dt);
     stepSpring(springs.pulse, dt);
     stepSpring(springs.recoil, dt);
@@ -845,11 +906,16 @@
     if (!frozen) {
       simTime += dt;
       gyroAngle += spinRate * dt;
-      blipAngle += (activeSpin ? 1.15 : 0.34) * dt;
+      blipAngle += (activeSpin ? 1.35 : 0.628) * dt;
+      sweepAngle += (activeSpin ? 1.25 : 0.628) * dt;
     }
 
     for (const sp of signalPulses) {
       sp.t += dt / sp.dur;
+    }
+    for (let i = shockwaves.length - 1; i >= 0; i--) {
+      shockwaves[i].t += dt / shockwaves[i].dur;
+      if (shockwaves[i].t >= 1) shockwaves.splice(i, 1);
     }
 
     drawAtmosphere(px, py, st);
@@ -1081,6 +1147,7 @@
     if (daemon.cycles != null && daemon.cycles !== lastCycleSeen) {
       if (lastCycleSeen >= 0) {
         triggerPulse(0.75);
+        spawnShockwave(accentHex(st));
         emitSignal("rail", "", accentHex(st));
       }
       lastCycleSeen = daemon.cycles;
@@ -1168,13 +1235,34 @@
 
   function handleStreamEvent(ev) {
     lastEventWallMs = Date.now();
+    lastHeartbeatAt = Date.now();
     if (ev.id) {
       lastCursor = ev.id;
       railCursorTxt.textContent = String(ev.id).slice(-8);
     }
     if (ev.type === "heartbeat") {
-      if (ev.payload && ev.payload.stale) setStale("STALE");
+      const hp = ev.payload || {};
+      if (hp.state && (document.body.dataset.state === "offline" || !lastSnap)) {
+        document.body.dataset.state = hp.state;
+        stateStamp.textContent = STAMPS[hp.state] || String(hp.state).toUpperCase();
+      } else if (document.body.dataset.state === "offline" && lastSnap && lastSnap.presence) {
+        const rs = lastSnap.presence.state || "standby";
+        document.body.dataset.state = rs;
+        stateStamp.textContent = STAMPS[rs] || rs.toUpperCase();
+      }
+      if (hp.stale) setStale("STALE");
       else if (lastSnap && !lastSnap.stale) setStale("");
+      if (hp.ram_free_mb != null && !hp.stale) {
+        const val = Number(hp.ram_free_mb);
+        if (Number.isFinite(val)) {
+          ramHistory.push(val);
+          if (ramHistory.length > 20) ramHistory.shift();
+          if (lastSnap && lastSnap.host) lastSnap.host.ram_free_mb = val;
+        }
+      }
+      spawnShockwave(accentHex(currentState()));
+      triggerPulse(0.32);
+      wakeCanvas();
       return;
     }
     if (ev.type === "gap") {
@@ -1230,6 +1318,7 @@
         return;
       }
       if (!resp.ok || !resp.body) throw new Error("stream_bad");
+      lastHeartbeatAt = Date.now();
       streamRetryMs = 1000;
       const reader = resp.body.getReader();
       const dec = new TextDecoder();
@@ -1445,6 +1534,7 @@
 
       pane.addEventListener("pointerenter", () => {
         hoveredHwnd = String(win.hwnd || "");
+        emitSignal("window", hoveredHwnd, accentHex(currentState()));
         playClick();
         wakeCanvas();
       });
@@ -1486,6 +1576,8 @@
       const ny = (ev.clientY / window.innerHeight) * 2 - 1;
       springs.parX.target = Math.max(-10, Math.min(10, nx * 10));
       springs.parY.target = Math.max(-8, Math.min(8, ny * 8));
+      springs.gimbalX.target = Math.max(-0.34, Math.min(0.34, nx * 0.34));
+      springs.gimbalY.target = Math.max(-0.28, Math.min(0.28, -ny * 0.28));
       wakeCanvas();
     }
     if (!dragging) return;
@@ -1900,16 +1992,16 @@
     }
   });
 
-  // Independent stale watchdog (marks offline if no heartbeat > 25s)
+  // Independent stale watchdog (marks offline if no heartbeat > 12s)
   setInterval(() => {
     if (document.hidden) return;
-    if (Date.now() - lastEventWallMs > 25000) {
+    if (Date.now() - lastHeartbeatAt > 12000) {
       document.body.dataset.state = "offline";
       stateStamp.textContent = STAMPS.offline;
       setStale("STALE // NO HEARTBEAT");
       wakeCanvas();
     }
-  }, 5000);
+  }, 2000);
 
   // Boot sequence (700ms wake choreography via critically damped springs)
   syncSfxBtn();

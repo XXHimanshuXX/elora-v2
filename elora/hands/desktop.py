@@ -509,6 +509,7 @@ _NOISE_WINDOW_TITLES = frozenset({
     "windows input experience",
     "nvidia geforce overlay",
     "program manager",
+    "task switching",
 })
 _NOISE_WINDOW_PROCESSES = frozenset({
     "cua-driver",

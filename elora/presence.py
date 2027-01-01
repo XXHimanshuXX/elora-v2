@@ -47,7 +47,7 @@ EVENT_ORGANS: frozenset[str] = frozenset(
 )
 EVENT_SEVERITIES: frozenset[str] = frozenset({"info", "success", "warn", "error", "critical"})
 
-HEARTBEAT_INTERVAL_S = 10.0
+HEARTBEAT_INTERVAL_S = 3.0
 
 
 def telemetry_interval_s(state: str, *, desktop_armed: bool = False) -> float:

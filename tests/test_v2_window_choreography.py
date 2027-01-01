@@ -63,6 +63,16 @@ class WindowChoreographyUnitTests(unittest.TestCase):
         self.assertTrue(desktop._is_elora_browser_window("Spatial Bench - Notes", "notepad"))
         self.assertFalse(desktop._is_elora_browser_window("Google Gemini - Brave", "brave"))
 
+    def test_filters_task_switching_and_program_manager(self) -> None:
+        fake = [
+            {"pid": 20, "process": "explorer", "title": "Task Switching", "hwnd": "301", "x": 0, "y": 0, "w": 1920, "h": 1080, "minimized": False},
+            {"pid": 21, "process": "explorer", "title": "Program Manager", "hwnd": "302", "x": 0, "y": 0, "w": 1920, "h": 1080, "minimized": False},
+            {"pid": 22, "process": "notepad", "title": "notes.txt - Notepad", "hwnd": "303", "x": 80, "y": 80, "w": 640, "h": 480, "minimized": False},
+        ]
+        with mock.patch.object(desktop, "_run_ps", return_value=(0, json.dumps(fake), "")):
+            wins = desktop.list_windows()
+        self.assertEqual([w["title"] for w in wins], ["notes.txt - Notepad"])
+
     def test_move_snap_close_validate_audit_and_respect_override(self) -> None:
         ops = _FakeWin32Ops()
         with tempfile.TemporaryDirectory() as td:
