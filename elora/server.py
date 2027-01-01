@@ -47,6 +47,14 @@ from elora.memory import delete_note, list_notes, save_note, search_vault
 from elora.observatory import collect_observatory
 from elora.persona import build_system_prompt
 from elora.planner import decompose_goal, judge_result
+from elora.presence import (
+    HEARTBEAT_INTERVAL_S,
+    DesktopGate,
+    EventBus,
+    PresenceMachine,
+    build_authority_snapshot,
+    telemetry_interval_s,
+)
 from elora import voice as voice_mod
 from elora import voice_studio
 from elora.trainer import SelfTrainer
@@ -479,6 +487,8 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/backups": self._handle_backups_get,
             "/api/voice/studio": self._handle_voice_studio_get,
             "/api/training": self._handle_training_get,
+            "/api/v2/snapshot": self._handle_v2_snapshot,
+            "/api/v2/stream": self._handle_v2_stream,
         }
         if path in get_routes:
             if not self._check_api_auth(require_origin=False):
@@ -508,6 +518,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/voice/transcribe",
             "/api/training/toggle",
             "/api/training/run",
+            "/api/v2/halt",
             "/api/goals",
             "/api/memory/delete",
             "/api/approvals/decide",
@@ -627,6 +638,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/voice/transcribe": self._handle_voice_transcribe,
             "/api/training/toggle": self._handle_training_toggle,
             "/api/training/run": self._handle_training_run,
+            "/api/v2/halt": self._handle_v2_halt,
         }
         if path in post_routes:
             if not self._check_api_auth(require_origin=True):
@@ -653,6 +665,8 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/backups",
             "/api/voice/studio",
             "/api/training",
+            "/api/v2/snapshot",
+            "/api/v2/stream",
         ):
             self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "GET"})
             return
@@ -1256,7 +1270,11 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
         with tempfile.TemporaryDirectory() as td:
             src = Path(td) / f"upload.{ext}"
             src.write_bytes(audio_bytes)
-            res = offline_stt.transcribe_wav(src)
+            self.server.begin_listening()
+            try:
+                res = offline_stt.transcribe_wav(src)
+            finally:
+                self.server.end_listening()
         self._send_json(200 if res.get("ok") else 400, res)
 
     def _build_pulse_snapshot(self) -> dict[str, Any]:
@@ -1499,6 +1517,348 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_pulse(self) -> None:
         self._send_json(200, self._build_pulse_snapshot())
+
+    def _build_v2_snapshot(self) -> dict[str, Any]:
+        """Lightweight v2 organism snapshot (zero PowerShell, explicit stale flags, separated authority)."""
+        now_wall = time.time()
+        pulse = self._build_pulse_snapshot()
+        daemon_obj = pulse.get("daemon") if isinstance(pulse.get("daemon"), dict) else {}
+        env_obj = daemon_obj.get("env") if isinstance(daemon_obj.get("env"), dict) else {}
+        age_s = float(daemon_obj.get("age_s", -1.0))
+        daemon_alive = bool(daemon_obj.get("alive", False))
+
+        ram_total = _float_or_zero(env_obj.get("ram_total_mb"), 1)
+        ram_free = _float_or_zero(env_obj.get("ram_free_mb"), 1)
+        c_free = _float_or_zero(env_obj.get("c_free_gb"), 1)
+        host_stale = (not daemon_alive) or ram_total <= 0.0
+        host_reading_ts = round(now_wall - age_s, 1) if (age_s >= 0.0 and ram_total > 0.0) else None
+
+        host = {
+            "ram_free_mb": ram_free if ram_total > 0.0 else None,
+            "ram_total_mb": ram_total if ram_total > 0.0 else None,
+            "c_free_gb": c_free if c_free > 0.0 else None,
+            "reading_ts": host_reading_ts,
+            "age_s": age_s if age_s >= 0.0 else None,
+            "stale": host_stale,
+            "readings": {
+                "ram_free_mb": {"value": ram_free if ram_total > 0.0 else None, "stale": host_stale},
+                "ram_total_mb": {"value": ram_total if ram_total > 0.0 else None, "stale": host_stale},
+                "c_free_gb": {"value": c_free if c_free > 0.0 else None, "stale": (not daemon_alive) or c_free <= 0.0},
+            },
+        }
+
+        owner_auth = load_authority(self._state_dir() / "authority.json")
+        authority = build_authority_snapshot(owner_auth, self.server.desktop_gate)
+
+        voice_obj = pulse.get("voice") if isinstance(pulse.get("voice"), dict) else {}
+        wake_obj = pulse.get("wake") if isinstance(pulse.get("wake"), dict) else {}
+        training_obj = pulse.get("training") if isinstance(pulse.get("training"), dict) else {}
+        heal_obj = daemon_obj.get("heal") if isinstance(daemon_obj.get("heal"), dict) else {}
+        findings = daemon_obj.get("findings") if isinstance(daemon_obj.get("findings"), list) else []
+
+        activity = self.server.activity_snapshot()
+        halted, halt_reason, halt_ts = self.server.halt_state()
+        signals = {
+            "halted": halted,
+            "halted_reason": halt_reason,
+            "findings": findings if daemon_alive else [],
+            "heal_healthy": heal_obj.get("healthy") if daemon_alive else None,
+            "healing": False,
+            "listening": self.server.is_listening(),
+            "speaking": bool(voice_obj.get("speaking", False)),
+            "acting_count": activity["acting_count"],
+            "acting_tool": activity["acting_tool"],
+            "thinking_count": activity["thinking_count"],
+            "thinking_stage": activity["thinking_stage"],
+            "training": bool(training_obj.get("running", False)),
+        }
+        presence_snap, transition = self.server.presence.update(signals, now_ts=now_wall)
+        if transition is not None:
+            self.server.event_bus.publish(
+                "presence",
+                "presence.changed",
+                severity="warn" if transition["to"] in ("alert", "halted") else "info",
+                payload=transition,
+                ttl_s=60,
+            )
+
+        lanes_out: dict[str, list[dict[str, Any]]] = {}
+        try:
+            breaker = self.server.router.breaker
+            ledger_stats = self._ledger_stats()
+            for lname, targets in self.server.router.lanes.items():
+                items = []
+                for t in targets:
+                    st = ledger_stats.get(f"{lname}:{t.provider}:{t.model}") or {}
+                    samples = _int_or_zero(st.get("total"))
+                    ok_rate = st.get("ok_rate") if samples > 0 else None
+                    avg_ms = st.get("avg_ms") if samples > 0 else None
+                    items.append({
+                        "provider": str(t.provider),
+                        "model": str(t.model),
+                        "enabled": bool(t.enabled),
+                        "supports_tools": bool(t.supports_tools),
+                        "cooling_down": bool(breaker.is_open(t.target_id)),
+                        "ok_rate": ok_rate,
+                        "samples": samples,
+                        "avg_ms": avg_ms,
+                        "stale": samples == 0,
+                    })
+                lanes_out[str(lname)] = items
+        except Exception:
+            lanes_out = {}
+
+        interval_s = telemetry_interval_s(presence_snap["state"], desktop_armed=bool(authority["desktop_armed"]))
+        return {
+            "ok": True,
+            "schema_version": "elora.v2.snapshot",
+            "ts": round(now_wall, 3),
+            "boot_id": self.server.event_bus.boot_id,
+            "seq": self.server.event_bus.current_seq,
+            "cursor": self.server.event_bus.cursor(),
+            "presence": presence_snap,
+            "authority": authority,
+            "halted": halted,
+            "halted_ts": halt_ts,
+            "telemetry_interval_s": interval_s,
+            "host": host,
+            "daemon": {
+                "alive": daemon_alive,
+                "pid": _int_or_zero(daemon_obj.get("pid")),
+                "age_s": age_s if age_s >= 0.0 else None,
+                "cycles": _int_or_zero(daemon_obj.get("cycles")),
+                "paused": bool(daemon_obj.get("paused", False)),
+                "queue": daemon_obj.get("queue") or {},
+                "heal": heal_obj,
+                "findings": findings,
+                "stale": not daemon_alive,
+            },
+            "wake": {
+                "alive": bool(wake_obj.get("alive", False)),
+                "listening": bool(wake_obj.get("listening", False)),
+                "device": str(wake_obj.get("device") or ""),
+                "stale": not bool(wake_obj.get("alive", False)),
+            },
+            "voice": {
+                "speaking": bool(voice_obj.get("speaking", False)),
+                "active_name": str(voice_obj.get("active_name") or ""),
+                "engine": str(voice_obj.get("engine") or ""),
+                "stale": False,
+            },
+            "training": {
+                "running": bool(training_obj.get("running", False)),
+                "runs": _int_or_zero(training_obj.get("runs")),
+                "promoted_runs": _int_or_zero(training_obj.get("promoted_runs")),
+                "latest": training_obj.get("latest"),
+                "stale": False,
+            },
+            "routes": {
+                "cooldowns": _int_or_zero(pulse.get("cooldowns")),
+                "lanes": lanes_out,
+                "stale": not bool(lanes_out),
+            },
+            "alerts": findings,
+            "stale": host_stale,
+        }
+
+    def _handle_v2_snapshot(self) -> None:
+        self._send_json(200, self._build_v2_snapshot())
+
+    def _handle_v2_stream(self) -> None:
+        """Authenticated NDJSON live event stream over fetch (never accepts token in URL)."""
+        from urllib.parse import parse_qs
+
+        qs = parse_qs(urlsplit(self.path).query)
+        if "token" in qs or "elora_token" in qs:
+            self._send_json(403, {"ok": False, "error_code": "token_in_url_forbidden"})
+            return
+
+        if not self.server._stream_sem.acquire(blocking=False):
+            self._send_json(503, {"ok": False, "error_code": "too_many_streams"})
+            return
+
+        try:
+            cursor_hdr = self.headers.get("Last-Event-ID") or self.headers.get("X-Elora-Cursor") or ""
+            try:
+                max_events = int((qs.get("max_events") or ["0"])[0])
+            except ValueError:
+                max_events = 0
+            try:
+                max_seconds = float((qs.get("max_seconds") or ["0"])[0])
+            except ValueError:
+                max_seconds = 0.0
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", CSP_HEADER)
+            self.send_header("Connection", "close")
+            self.end_headers()
+
+            sent = 0
+            deadline = (time.monotonic() + max_seconds) if max_seconds > 0 else 0.0
+
+            def _write_ev(ev: dict[str, Any]) -> bool:
+                nonlocal sent
+                try:
+                    raw = (json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8")
+                    self.wfile.write(raw)
+                    self.wfile.flush()
+                    sent += 1
+                    return True
+                except OSError:
+                    return False
+
+            snap = self._build_v2_snapshot()
+            initial_seq = self.server.event_bus.current_seq
+            if cursor_hdr:
+                backlog, gap = self.server.event_bus.read_since(cursor_hdr)
+                if gap is not None and not _write_ev(gap):
+                    return
+                for ev in backlog:
+                    if not _write_ev(ev):
+                        return
+                    if max_events > 0 and sent >= max_events:
+                        return
+            else:
+                hb = self.server.event_bus.publish(
+                    "system",
+                    "heartbeat",
+                    payload={
+                        "seq": initial_seq,
+                        "state": snap["presence"]["state"],
+                        "stale": snap["stale"],
+                        "interval_s": snap["telemetry_interval_s"],
+                    },
+                    ttl_s=30,
+                )
+                if not _write_ev(hb):
+                    return
+                if max_events > 0 and sent >= max_events:
+                    return
+
+            last_seq = self.server.event_bus.current_seq
+            while True:
+                if deadline > 0 and time.monotonic() >= deadline:
+                    return
+                if max_events > 0 and sent >= max_events:
+                    return
+                cur_snap = self._build_v2_snapshot()
+                wait_s = min(HEARTBEAT_INTERVAL_S, max(0.5, float(cur_snap["telemetry_interval_s"])))
+                if deadline > 0:
+                    wait_s = min(wait_s, max(0.05, deadline - time.monotonic()))
+                events = self.server.event_bus.wait_for_events(last_seq, timeout_s=wait_s)
+                if events:
+                    for ev in events:
+                        eid = str(ev.get("id") or "")
+                        if ":" in eid:
+                            _, s_part = eid.rsplit(":", 1)
+                            if s_part.isdigit():
+                                last_seq = max(last_seq, int(s_part))
+                        if not _write_ev(ev):
+                            return
+                        if max_events > 0 and sent >= max_events:
+                            return
+                else:
+                    hb = {
+                        "id": self.server.event_bus.cursor(),
+                        "ts": round(time.time(), 3),
+                        "organ": "system",
+                        "type": "heartbeat",
+                        "severity": "info",
+                        "correlation_id": "",
+                        "payload": {
+                            "seq": last_seq,
+                            "state": cur_snap["presence"]["state"],
+                            "stale": cur_snap["stale"],
+                            "ram_free_mb": cur_snap["host"]["ram_free_mb"],
+                            "interval_s": cur_snap["telemetry_interval_s"],
+                        },
+                        "ttl_s": 30,
+                    }
+                    if not _write_ev(hb):
+                        return
+        finally:
+            self.server._stream_sem.release()
+
+    def _handle_v2_halt(self) -> None:
+        """One-request instant Halt (<500ms, idempotent, distinct from /api/shutdown)."""
+        t0 = time.monotonic()
+        raw, err_status = self._read_body_bounded(allow_empty=True)
+        if err_status is not None or raw is None:
+            code = "payload_too_large" if err_status == 413 else "bad_request"
+            self._send_json(err_status or 400, {"ok": False, "error_code": code})
+            return
+        reason = "owner_halt"
+        if raw:
+            try:
+                body = json.loads(raw.decode("utf-8"))
+                if isinstance(body, dict) and body.get("reason"):
+                    reason = redact_secrets(str(body["reason"]))[:120]
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass
+
+        now_wall = time.time()
+        already_halted = self.server.trigger_halt(reason=reason, now_ts=now_wall)
+        gate_snap = self.server.desktop_gate.disarm(by="halt")
+        voice_stopped = False
+        try:
+            if voice_studio.get_speak_state().get("speaking"):
+                voice_studio.stop_speaking()
+                voice_stopped = True
+        except Exception:
+            voice_stopped = False
+
+        daemon_paused = False
+        try:
+            daemon_paused = bool(set_daemon_paused(self._state_dir(), True))
+        except Exception:
+            daemon_paused = False
+
+        self.server.presence.update({"halted": True, "halted_reason": reason}, now_ts=now_wall)
+        if not already_halted:
+            actions_path = self._state_dir() / "actions.jsonl"
+            try:
+                actions_path.parent.mkdir(parents=True, exist_ok=True)
+                rec = {
+                    "ts": round(now_wall, 3),
+                    "capability": "system.halt",
+                    "ok": True,
+                    "status": "halted",
+                    "reason": reason,
+                    "scope": ["desktop_gate", "in_flight_loop", "voice", "daemon_pause"],
+                    "voice_stopped": voice_stopped,
+                    "daemon_paused": daemon_paused,
+                }
+                with actions_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec, ensure_ascii=True) + "\n")
+            except OSError:
+                pass
+            self.server.event_bus.publish(
+                "authority",
+                "halt.changed",
+                severity="critical",
+                payload={"halted": True, "reason": reason, "voice_stopped": voice_stopped, "daemon_paused": daemon_paused},
+                ttl_s=120,
+            )
+
+        elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "halted": True,
+                "already_halted": already_halted,
+                "reason": reason,
+                "desktop_armed": bool(gate_snap["armed"]),
+                "voice_stopped": voice_stopped,
+                "daemon_paused": daemon_paused,
+                "scope": ["desktop_gate", "in_flight_loop", "voice", "daemon_pause"],
+                "elapsed_ms": elapsed_ms,
+                "ts": round(now_wall, 3),
+            },
+        )
 
     def _handle_evolution(self) -> None:
         from urllib.parse import parse_qs
@@ -1771,7 +2131,11 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
 
         try:
             plan = decompose_goal(message) if agent_mode else []
+            corr_id = f"turn-{session_id[:12]}"
             _emit({"event": "status", "stage": "planning", "lane": lane, "agent_mode": agent_mode, "plan": plan})
+            self.server.event_bus.publish(
+                "loop", "stage.intent", correlation_id=corr_id, payload={"lane": lane, "agent_mode": agent_mode}, ttl_s=60
+            )
 
             system_prompt = build_system_prompt(
                 self.server.persona_path,
@@ -1833,16 +2197,60 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
                             goal_text = "Recent conversation in this thread:\n" + "\n".join(hist_lines) + "\n\nCurrent request:\n" + message
                 _emit({"event": "status", "stage": "executing", "lane": agent_lane, "tools_count": len(reg.schemas_for(enabled))})
                 t0 = time.monotonic()
-                out = run_goal(goal_text, self.server.router, reg, self.server.policy, req_policy, enabled, agent_sys, lane=agent_lane)
+
+                def _loop_hook(ev: dict[str, Any]) -> None:
+                    stage = str(ev.get("stage") or "")
+                    tool_name = str(ev.get("tool") or "")
+                    if stage == "execute":
+                        rec = ev.get("record")
+                        if isinstance(rec, dict):
+                            if isinstance(rec.get("error"), str):
+                                rec["error"] = redact_secrets(rec["error"])
+                            _emit({"event": "tool", "tool": rec})
+                        self.server.end_acting()
+                    elif stage == "validate" and ev.get("ok"):
+                        self.server.begin_acting(tool_name)
+                    self.server.event_bus.publish(
+                        "loop" if stage != "execute" else "desktop",
+                        f"stage.{stage}",
+                        severity="error" if ev.get("ok") is False else ("success" if stage == "execute" else "info"),
+                        correlation_id=corr_id,
+                        payload={k: v for k, v in ev.items() if k != "record"},
+                        ttl_s=60,
+                    )
+
+                self.server.begin_thinking("agent_loop")
+                try:
+                    out = run_goal(
+                        goal_text,
+                        self.server.router,
+                        reg,
+                        self.server.policy,
+                        req_policy,
+                        enabled,
+                        agent_sys,
+                        lane=agent_lane,
+                        event_hook=_loop_hook,
+                        halt_check=self.server.is_halted,
+                    )
+                finally:
+                    self.server.end_thinking()
                 elapsed_ms = int(out.get("latency_ms") or (time.monotonic() - t0) * 1000)
                 trace = out.get("trace") or []
                 for tc in trace:
                     if isinstance(tc, dict) and isinstance(tc.get("error"), str):
                         tc["error"] = redact_secrets(tc["error"])
-                    _emit({"event": "tool", "tool": tc})
                 ok = out.get("status") == "done"
                 safe_text = redact_secrets(str(out.get("text") or ""))
                 verdict = judge_result(message, out, trace=trace)
+                self.server.event_bus.publish(
+                    "loop",
+                    "stage.judge",
+                    severity="success" if (ok and verdict["passed"]) else "warn",
+                    correlation_id=corr_id,
+                    payload={"ok": ok, "passed": verdict["passed"], "score": verdict["score"], "steps": int(out.get("steps") or 0)},
+                    ttl_s=60,
+                )
                 if not no_memory:
                     try:
                         ls = LearningStore(state_dir)
@@ -2212,6 +2620,10 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200 if res.get("ok") else 400, {"kind": kind, **res})
             return
 
+        if self.server.is_halted():
+            self._send_json(403, {"ok": False, "error_code": "halted"})
+            return
+
         if data.get("armed") is not True:
             self._send_json(403, {"ok": False, "error_code": "hands_disarmed"})
             return
@@ -2338,7 +2750,11 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error_code": "invalid_device"})
             return
         try:
-            res = voice_mod.listen(timeout_s=timeout_s, device=(device or None))
+            self.server.begin_listening()
+            try:
+                res = voice_mod.listen(timeout_s=timeout_s, device=(device or None))
+            finally:
+                self.server.end_listening()
         except Exception:
             self._send_json(500, {"ok": False, "error_code": "voice_error"})
             return
@@ -2463,6 +2879,19 @@ class EloraHTTPServer(ThreadingHTTPServer):
         self.profile_path = Path(profile_path) if profile_path is not None else None
         self.static_assets = static_assets
         self.token = token
+        self.presence = PresenceMachine()
+        self.desktop_gate = DesktopGate()
+        self.event_bus = EventBus(max_events=256)
+        self._state_lock = threading.Lock()
+        self._halted = False
+        self._halted_ts = 0.0
+        self._halted_reason = ""
+        self._thinking_count = 0
+        self._thinking_stage = ""
+        self._acting_count = 0
+        self._acting_tool = ""
+        self._listening_count = 0
+        self._stream_sem = threading.BoundedSemaphore(4)
         self._pulse_lock = threading.Lock()
         self._pulse_cache: dict[str, Any] | None = None
         self._thread_sem = threading.BoundedSemaphore(max(1, int(self.limits.max_threads)))
@@ -2490,6 +2919,68 @@ class EloraHTTPServer(ThreadingHTTPServer):
     @property
     def expected_origin(self) -> str:
         return f"http://127.0.0.1:{self.active_port}"
+
+    def is_halted(self) -> bool:
+        with self._state_lock:
+            return self._halted
+
+    def halt_state(self) -> tuple[bool, str, float | None]:
+        with self._state_lock:
+            return self._halted, self._halted_reason, (round(self._halted_ts, 3) if self._halted else None)
+
+    def trigger_halt(self, *, reason: str = "owner_halt", now_ts: float | None = None) -> bool:
+        """Mark server halted. Returns True if it was already halted (idempotent)."""
+        now = time.time() if now_ts is None else float(now_ts)
+        with self._state_lock:
+            already = self._halted
+            self._halted = True
+            if not already:
+                self._halted_ts = now
+                self._halted_reason = str(reason or "owner_halt")[:120]
+            return already
+
+    def begin_thinking(self, stage: str = "routing") -> None:
+        with self._state_lock:
+            self._thinking_count += 1
+            self._thinking_stage = str(stage or "routing")[:64]
+
+    def end_thinking(self) -> None:
+        with self._state_lock:
+            self._thinking_count = max(0, self._thinking_count - 1)
+            if self._thinking_count == 0:
+                self._thinking_stage = ""
+
+    def begin_acting(self, tool: str = "") -> None:
+        with self._state_lock:
+            self._acting_count += 1
+            self._acting_tool = str(tool or "tool")[:80]
+
+    def end_acting(self) -> None:
+        with self._state_lock:
+            self._acting_count = max(0, self._acting_count - 1)
+            if self._acting_count == 0:
+                self._acting_tool = ""
+
+    def begin_listening(self) -> None:
+        with self._state_lock:
+            self._listening_count += 1
+
+    def end_listening(self) -> None:
+        with self._state_lock:
+            self._listening_count = max(0, self._listening_count - 1)
+
+    def is_listening(self) -> bool:
+        with self._state_lock:
+            return self._listening_count > 0
+
+    def activity_snapshot(self) -> dict[str, Any]:
+        with self._state_lock:
+            return {
+                "thinking_count": self._thinking_count,
+                "thinking_stage": self._thinking_stage,
+                "acting_count": self._acting_count,
+                "acting_tool": self._acting_tool,
+            }
 
     def _send_busy_503(self, request) -> None:
         payload = b'{"ok":false,"error_code":"server_busy"}'
