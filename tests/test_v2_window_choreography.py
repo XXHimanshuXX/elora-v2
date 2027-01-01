@@ -49,6 +49,20 @@ class WindowChoreographyUnitTests(unittest.TestCase):
         self.assertEqual(wins[0]["process"], "notepad")
         self.assertEqual((wins[0]["x"], wins[0]["y"], wins[0]["w"], wins[0]["h"], wins[0]["minimized"]), (50, 60, 640, 480, False))
 
+    def test_filters_spatial_bench_v2_brave_while_keeping_normal_brave(self) -> None:
+        fake = [
+            {"pid": 10, "process": "brave", "title": "ELORA // Spatial Bench v2 - Brave", "hwnd": "201", "x": 0, "y": 0, "w": 1440, "h": 900, "minimized": False},
+            {"pid": 11, "process": "chrome", "title": "127.0.0.1:8765/v2 - Google Chrome", "hwnd": "202", "x": 0, "y": 0, "w": 1200, "h": 800, "minimized": False},
+            {"pid": 12, "process": "msedge", "title": "localhost:8765 - Edge", "hwnd": "203", "x": 0, "y": 0, "w": 1200, "h": 800, "minimized": False},
+            {"pid": 13, "process": "brave", "title": "GitHub - Brave", "hwnd": "204", "x": 120, "y": 80, "w": 1280, "h": 720, "minimized": False},
+        ]
+        with mock.patch.object(desktop, "_run_ps", return_value=(0, json.dumps(fake), "")):
+            wins = desktop.list_windows()
+        self.assertEqual([w["title"] for w in wins], ["GitHub - Brave"])
+        self.assertTrue(desktop._is_elora_browser_window("ELORA // Spatial Bench v2 - Brave", "brave"))
+        self.assertTrue(desktop._is_elora_browser_window("Spatial Bench - Notes", "notepad"))
+        self.assertFalse(desktop._is_elora_browser_window("Google Gemini - Brave", "brave"))
+
     def test_move_snap_close_validate_audit_and_respect_override(self) -> None:
         ops = _FakeWin32Ops()
         with tempfile.TemporaryDirectory() as td:

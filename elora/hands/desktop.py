@@ -523,7 +523,7 @@ def _is_elora_browser_window(title: str, process: str) -> bool:
     p = str(process or "").strip().lower()
     if t == "elora":
         return True
-    if "127.0.0.1:8765" in t or "localhost:8765" in t:
+    if any(needle in t for needle in ("elora //", "spatial bench", "127.0.0.1:8765", "localhost:8765")):
         return True
     if t.startswith(("elora - ", "elora — ", "elora – ")) and p in ("brave", "chrome", "msedge", "firefox", "opera", "vivaldi"):
         return True
