@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "low_ram_guard",
+      "type": "low_ram_guard",
+      "enabled": true,
+      "dry_run": false,
+      "cooldown_s": 300,
+      "requires_armed": false,
+      "quiet_hours": null,
+      "hysteresis": {
+        "trigger": 512.0,
+        "rearm": 640.0
+      },
+      "params": {
+        "top_n": 3
+      }
+    },
+    {
+      "id": "workspace_preset",
+      "type": "workspace_preset",
+      "enabled": false,
+      "dry_run": true,
+      "cooldown_s": 5,
+      "requires_armed": true,
+      "quiet_hours": null,
+      "hysteresis": {},
+      "params": {
+        "active_preset": "coding",
+        "presets": {
+          "study": [
+            {"match": "notepad", "action": "snap", "slot": "right"},
+            {"match": "brave", "action": "snap", "slot": "left"}
+          ],
+          "coding": [
+            {"match": "code", "action": "snap", "slot": "left"},
+            {"match": "brave", "action": "snap", "slot": "right"}
+          ],
+          "reset": [
+            {"match": "notepad", "action": "snap", "slot": "restore"},
+            {"match": "brave", "action": "snap", "slot": "max"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "process_watchdog",
+      "type": "process_watchdog",
+      "enabled": false,
+      "dry_run": false,
+      "cooldown_s": 60,
+      "requires_armed": false,
+      "quiet_hours": null,
+      "hysteresis": {},
+      "params": {
+        "targets": []
+      }
+    }
+  ]
+}

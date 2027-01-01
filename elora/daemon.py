@@ -323,6 +323,22 @@ class Daemon:
             self._write_status(last_outcome="paused", paused=True, **extra)
             return {"outcome": "paused", "paused": True, "perception": perception}
         try:
+            from elora.authority import load_authority
+            from elora.reflexes import ReflexEngine
+
+            auth_snap = load_authority(state_dir / "authority.json")
+            ref_engine = ReflexEngine(state_dir.parent, state_dir=state_dir)
+            ref_out = ref_engine.evaluate_all(
+                halted=False,
+                owner_granted=bool(auth_snap.get("granted")),
+                desktop_armed=False,
+            )
+            fired = [r for r in ref_out if r.get("fired") or r.get("degraded")]
+            if fired:
+                extra["reflexes"] = fired
+        except Exception:  # noqa: BLE001 - reflexes must never crash daemon
+            pass
+        try:
             for sched in ScheduleStore(state_dir / "schedules.json").due_and_mark():
                 self.queue.enqueue(
                     sched["title"],

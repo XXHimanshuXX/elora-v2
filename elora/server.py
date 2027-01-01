@@ -55,6 +55,7 @@ from elora.presence import (
     build_authority_snapshot,
     telemetry_interval_s,
 )
+from elora.reflexes import ReflexEngine
 from elora import voice as voice_mod
 from elora import voice_studio
 from elora.trainer import SelfTrainer
@@ -493,6 +494,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/v2/snapshot": self._handle_v2_snapshot,
             "/api/v2/stream": self._handle_v2_stream,
             "/api/v2/windows": self._handle_v2_windows,
+            "/api/v2/reflexes": self._handle_v2_reflexes,
         }
         if path in get_routes:
             if not self._check_api_auth(require_origin=False):
@@ -525,6 +527,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/v2/halt",
             "/api/v2/desktop/arm",
             "/api/v2/desktop/action",
+            "/api/v2/reflexes/toggle",
             "/api/goals",
             "/api/memory/delete",
             "/api/approvals/decide",
@@ -647,6 +650,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/v2/halt": self._handle_v2_halt,
             "/api/v2/desktop/arm": self._handle_v2_desktop_arm,
             "/api/v2/desktop/action": self._handle_v2_desktop_action,
+            "/api/v2/reflexes/toggle": self._handle_v2_reflexes_toggle,
         }
         if path in post_routes:
             if not self._check_api_auth(require_origin=True):
@@ -676,6 +680,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/v2/snapshot",
             "/api/v2/stream",
             "/api/v2/windows",
+            "/api/v2/reflexes",
         ):
             self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "GET"})
             return
@@ -1759,6 +1764,38 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             ttl_s=60,
         )
         self._send_json(200 if res.get("ok") else 400, {"kind": kind, **res})
+
+    def _handle_v2_reflexes(self) -> None:
+        """Return rule configs and runtime diagnostics (auth + CSP enforced)."""
+        eng = self.server.get_reflex_engine(self._state_dir(), self._repo_root())
+        self._send_json(200, eng.status())
+
+    def _handle_v2_reflexes_toggle(self) -> None:
+        """Enable/disable/dry_run a reflex rule or trigger a workspace preset."""
+        data = self._read_json_body()
+        if data is None:
+            return
+        rule_id = str(data.get("id") or data.get("rule_id") or "").strip()
+        if not rule_id:
+            self._send_json(400, {"ok": False, "error_code": "missing_rule_id"})
+            return
+        state_dir = self._state_dir()
+        eng = self.server.get_reflex_engine(state_dir, self._repo_root())
+        owner = load_authority(state_dir / "authority.json")
+        enabled = data["enabled"] if "enabled" in data and isinstance(data["enabled"], bool) else None
+        dry_run = data["dry_run"] if "dry_run" in data and isinstance(data["dry_run"], bool) else None
+        preset = str(data["trigger_preset"]).strip() if "trigger_preset" in data and data["trigger_preset"] is not None else None
+        res = eng.toggle(
+            rule_id,
+            enabled=enabled,
+            dry_run=dry_run,
+            trigger_preset=preset,
+            halted=self.server.is_halted(),
+            owner_granted=bool(owner.get("granted")),
+            desktop_armed=self.server.desktop_gate.is_armed(),
+        )
+        code = int(res.pop("status_code", 200 if res.get("ok") else 400))
+        self._send_json(code, res)
 
     def _handle_v2_stream(self) -> None:
         """Authenticated NDJSON live event stream over fetch (never accepts token in URL)."""
@@ -2981,6 +3018,7 @@ class EloraHTTPServer(ThreadingHTTPServer):
         self.presence = PresenceMachine()
         self.desktop_gate = DesktopGate()
         self.event_bus = EventBus(max_events=256)
+        self._reflex_engines: dict[str, ReflexEngine] = {}
         self._state_lock = threading.Lock()
         self._halted = False
         self._halted_ts = 0.0
@@ -3022,6 +3060,22 @@ class EloraHTTPServer(ThreadingHTTPServer):
     def is_halted(self) -> bool:
         with self._state_lock:
             return self._halted
+
+    def get_reflex_engine(self, state_dir: Path, repo_root: Path) -> ReflexEngine:
+        key = str(Path(state_dir).resolve())
+        with self._state_lock:
+            eng = self._reflex_engines.get(key)
+            if eng is None:
+                root = Path(state_dir).parent if str(state_dir) != str(Path(repo_root) / "state") else Path(repo_root)
+                eng = ReflexEngine(
+                    root,
+                    state_dir=Path(state_dir),
+                    event_emit=lambda organ, etype, severity="info", payload=None, ttl_s=60: self.event_bus.publish(
+                        organ, etype, severity=severity, payload=payload or {}, ttl_s=ttl_s
+                    ),
+                )
+                self._reflex_engines[key] = eng
+            return eng
 
     def halt_state(self) -> tuple[bool, str, float | None]:
         with self._state_lock:
