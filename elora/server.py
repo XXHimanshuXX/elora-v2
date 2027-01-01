@@ -74,6 +74,9 @@ _TRAINING_LOCK = threading.Lock()
 _TRAINING_STATE: dict[str, Any] = {"running": False, "started_at": 0, "last_error": ""}
 _STATIC_ALLOWLIST: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/v2": ("v2.html", "text/html; charset=utf-8"),
+    "/v2.css": ("v2.css", "text/css; charset=utf-8"),
+    "/v2.js": ("v2.js", "application/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/fonts/manrope.woff2": ("fonts/manrope.woff2", "font/woff2"),
@@ -489,6 +492,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/training": self._handle_training_get,
             "/api/v2/snapshot": self._handle_v2_snapshot,
             "/api/v2/stream": self._handle_v2_stream,
+            "/api/v2/windows": self._handle_v2_windows,
         }
         if path in get_routes:
             if not self._check_api_auth(require_origin=False):
@@ -519,6 +523,8 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/training/toggle",
             "/api/training/run",
             "/api/v2/halt",
+            "/api/v2/desktop/arm",
+            "/api/v2/desktop/action",
             "/api/goals",
             "/api/memory/delete",
             "/api/approvals/decide",
@@ -639,6 +645,8 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/training/toggle": self._handle_training_toggle,
             "/api/training/run": self._handle_training_run,
             "/api/v2/halt": self._handle_v2_halt,
+            "/api/v2/desktop/arm": self._handle_v2_desktop_arm,
+            "/api/v2/desktop/action": self._handle_v2_desktop_action,
         }
         if path in post_routes:
             if not self._check_api_auth(require_origin=True):
@@ -667,6 +675,7 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             "/api/training",
             "/api/v2/snapshot",
             "/api/v2/stream",
+            "/api/v2/windows",
         ):
             self._send_json(405, {"ok": False, "error_code": "method_not_allowed"}, extra_headers={"Allow": "GET"})
             return
@@ -1664,6 +1673,93 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
     def _handle_v2_snapshot(self) -> None:
         self._send_json(200, self._build_v2_snapshot())
 
+    def _handle_v2_windows(self) -> None:
+        """Fast Win32 EnumWindows with real rects for the 3D Window Radar (zero PowerShell)."""
+        wins = desktop_api.list_windows_fast()
+        sl, st, sw, sh = desktop_api.virtual_screen_bounds()
+        wl, wt, ww, wh = desktop_api.work_area_bounds()
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "windows": wins,
+                "screen": {"left": sl, "top": st, "width": sw, "height": sh},
+                "work_area": {"left": wl, "top": wt, "width": ww, "height": wh},
+                "ts": round(time.time(), 3),
+            },
+        )
+
+    def _handle_v2_desktop_arm(self) -> None:
+        """Toggle server-owned session desktop gate (requires owner authority to arm)."""
+        data = self._read_json_body()
+        if data is None:
+            return
+        want = bool(data.get("armed", False))
+        if want:
+            if self.server.is_halted():
+                self._send_json(403, {"ok": False, "error_code": "halted"})
+                return
+            owner = load_authority(self._state_dir() / "authority.json")
+            if not owner.get("granted"):
+                self._send_json(403, {"ok": False, "error_code": "authority_required"})
+                return
+            gate = self.server.desktop_gate.arm(by="owner")
+        else:
+            gate = self.server.desktop_gate.disarm(by="owner")
+        self.server.event_bus.publish(
+            "authority",
+            "desktop_gate.changed",
+            severity="warn" if gate["armed"] else "info",
+            payload={"desktop_armed": bool(gate["armed"])},
+            ttl_s=60,
+        )
+        self._send_json(200, {"ok": True, "desktop_armed": bool(gate["armed"]), "desktop_gate": gate})
+
+    def _handle_v2_desktop_action(self) -> None:
+        """Execute window choreography requiring NOT halted AND owner_granted AND desktop_armed."""
+        data = self._read_json_body()
+        if data is None:
+            return
+        if self.server.is_halted():
+            self._send_json(403, {"ok": False, "error_code": "halted"})
+            return
+        owner = load_authority(self._state_dir() / "authority.json")
+        if not owner.get("granted"):
+            self._send_json(403, {"ok": False, "error_code": "authority_required"})
+            return
+        if not self.server.desktop_gate.is_armed():
+            self._send_json(403, {"ok": False, "error_code": "hands_disarmed"})
+            return
+
+        kind = str(data.get("kind") or "").strip()
+        args = data.get("args") if isinstance(data.get("args"), dict) else {}
+        policy = self.server.policy
+        self.server.begin_acting(kind)
+        t0 = time.monotonic()
+        try:
+            if kind == "desktop.move_window":
+                res = desktop_hands.move_window(args, policy)
+            elif kind == "desktop.snap_window":
+                res = desktop_hands.snap_window(args, policy)
+            elif kind == "desktop.close_window":
+                res = desktop_hands.close_window(args, policy)
+            elif kind == "desktop.focus":
+                res = desktop_hands.focus_window(args, policy)
+            else:
+                self._send_json(400, {"ok": False, "error_code": "unknown_action"})
+                return
+        finally:
+            self.server.end_acting()
+        ms = max(0, int((time.monotonic() - t0) * 1000))
+        self.server.event_bus.publish(
+            "desktop",
+            "stage.execute",
+            severity="success" if res.get("ok") else "error",
+            payload={"tool": kind, "ok": bool(res.get("ok")), "duration_ms": ms, "error": str(res.get("error_code") or "")},
+            ttl_s=60,
+        )
+        self._send_json(200 if res.get("ok") else 400, {"kind": kind, **res})
+
     def _handle_v2_stream(self) -> None:
         """Authenticated NDJSON live event stream over fetch (never accepts token in URL)."""
         from urllib.parse import parse_qs
@@ -2640,6 +2736,12 @@ class _EloraRequestHandler(BaseHTTPRequestHandler):
             res = desktop_hands.press_key(args, policy, ui_initiated=True)
         elif kind == "desktop.click_element":
             res = desktop_hands.click_element(args, policy)
+        elif kind == "desktop.move_window":
+            res = desktop_hands.move_window(args, policy)
+        elif kind == "desktop.snap_window":
+            res = desktop_hands.snap_window(args, policy)
+        elif kind == "desktop.close_window":
+            res = desktop_hands.close_window(args, policy)
         else:
             self._send_json(400, {"ok": False, "error_code": "unknown_action"})
             return
@@ -3045,11 +3147,13 @@ def _load_static_assets(ui_dir: Path, token: str) -> dict[str, bytes]:
     escaped_token = html.escape(token, quote=True)
     for route, (filename, _) in _STATIC_ALLOWLIST.items():
         path = ui_dir / filename
+        if route in ("/v2", "/v2.css", "/v2.js") and not path.is_file():
+            continue
         raw = path.read_bytes()
-        if route == "/":
+        if route in ("/", "/v2"):
             text = raw.decode("utf-8")
             if TOKEN_PLACEHOLDER not in text:
-                raise ValueError(f"index.html missing {TOKEN_PLACEHOLDER} placeholder")
+                raise ValueError(f"{filename} missing {TOKEN_PLACEHOLDER} placeholder")
             raw = text.replace(TOKEN_PLACEHOLDER, escaped_token, 1).encode("utf-8")
         assets[route] = raw
     return assets

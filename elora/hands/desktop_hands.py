@@ -29,9 +29,55 @@ def open_url(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
 
 def focus_window(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
     title = args.get("title")
+    hwnd = args.get("hwnd")
     return desktop.focus_window(
         pid=desktop.strict_int(args.get("pid")),
         title_contains=title if isinstance(title, str) else None,
+        hwnd=hwnd,
+    )
+
+
+def move_window(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
+    title = args.get("title")
+    cur = desktop.get_cursor_pos()
+    expected = (int(cur["x"]), int(cur["y"])) if cur.get("ok") else None
+    return desktop.move_window(
+        hwnd=args.get("hwnd"),
+        pid=desktop.strict_int(args.get("pid")),
+        title_contains=title if isinstance(title, str) else None,
+        x=args.get("x"),
+        y=args.get("y"),
+        w=args.get("w"),
+        h=args.get("h"),
+        abort_on_user_move=True,
+        expected_cursor=expected,
+    )
+
+
+def snap_window(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
+    title = args.get("title")
+    cur = desktop.get_cursor_pos()
+    expected = (int(cur["x"]), int(cur["y"])) if cur.get("ok") else None
+    return desktop.snap_window(
+        str(args.get("slot") or ""),
+        hwnd=args.get("hwnd"),
+        pid=desktop.strict_int(args.get("pid")),
+        title_contains=title if isinstance(title, str) else None,
+        abort_on_user_move=True,
+        expected_cursor=expected,
+    )
+
+
+def close_window(args: dict[str, Any], policy: Policy) -> dict[str, Any]:
+    title = args.get("title")
+    cur = desktop.get_cursor_pos()
+    expected = (int(cur["x"]), int(cur["y"])) if cur.get("ok") else None
+    return desktop.close_window(
+        hwnd=args.get("hwnd"),
+        pid=desktop.strict_int(args.get("pid")),
+        title_contains=title if isinstance(title, str) else None,
+        abort_on_user_move=True,
+        expected_cursor=expected,
     )
 
 

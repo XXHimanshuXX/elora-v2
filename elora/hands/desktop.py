@@ -518,16 +518,140 @@ _NOISE_WINDOW_PROCESSES = frozenset({
 })
 
 
+def _is_elora_browser_window(title: str, process: str) -> bool:
+    t = str(title or "").strip().lower()
+    p = str(process or "").strip().lower()
+    if t == "elora":
+        return True
+    if "127.0.0.1:8765" in t or "localhost:8765" in t:
+        return True
+    if t.startswith(("elora - ", "elora — ", "elora – ")) and p in ("brave", "chrome", "msedge", "firefox", "opera", "vivaldi"):
+        return True
+    return False
+
+
+def work_area_bounds() -> tuple[int, int, int, int]:
+    """Return primary monitor work area ``(left, top, width, height)`` excluding taskbar."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+
+            rect = wt.RECT()
+            SPI_GETWORKAREA = 0x0030
+            if ctypes.windll.user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
+                w = int(rect.right - rect.left)
+                h = int(rect.bottom - rect.top)
+                if w > 0 and h > 0:
+                    return int(rect.left), int(rect.top), w, h
+        except Exception:
+            pass
+    return virtual_screen_bounds()
+
+
+def list_windows_fast() -> list[dict[str, Any]]:
+    """Zero-PowerShell Win32 EnumWindows returning real rectangles and minimized state."""
+    if sys.platform != "win32":
+        return list_windows()
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.IsWindowVisible.argtypes = [wt.HWND]
+        user32.IsIconic.argtypes = [wt.HWND]
+        user32.GetWindowTextLengthW.argtypes = [wt.HWND]
+        user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+        user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+        user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+        kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+        kernel32.OpenProcess.restype = wt.HANDLE
+        kernel32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+        kernel32.CloseHandle.argtypes = [wt.HANDLE]
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        EnumProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        results: list[dict[str, Any]] = []
+
+        def _proc_name(pid_val: int) -> str:
+            h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid_val)
+            if not h:
+                return ""
+            try:
+                buf = ctypes.create_unicode_buffer(260)
+                sz = wt.DWORD(260)
+                if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(sz)):
+                    return Path(buf.value).stem
+                return ""
+            finally:
+                kernel32.CloseHandle(h)
+
+        def _cb(hwnd, _lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            tlen = user32.GetWindowTextLengthW(hwnd)
+            if tlen <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(tlen + 1)
+            user32.GetWindowTextW(hwnd, buf, tlen + 1)
+            title = buf.value.strip()
+            if not title or title.lower() in _NOISE_WINDOW_TITLES:
+                return True
+            pid_d = wt.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_d))
+            pid_val = int(pid_d.value)
+            pname = _proc_name(pid_val)
+            if pname.lower() in _NOISE_WINDOW_PROCESSES:
+                return True
+            if _is_elora_browser_window(title, pname):
+                return True
+            rect = wt.RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return True
+            w = int(rect.right - rect.left)
+            h = int(rect.bottom - rect.top)
+            minimized = bool(user32.IsIconic(hwnd))
+            if (w < 60 or h < 40) and not minimized:
+                return True
+            results.append({
+                "pid": pid_val,
+                "process": pname,
+                "title": title,
+                "hwnd": str(int(hwnd)),
+                "x": int(rect.left),
+                "y": int(rect.top),
+                "w": max(0, w),
+                "h": max(0, h),
+                "minimized": minimized,
+            })
+            return len(results) < 40
+
+        user32.EnumWindows(EnumProc(_cb), 0)
+        return results
+    except Exception:
+        return list_windows()
+
+
 def list_windows() -> list[dict[str, Any]]:
-    """List visible top-level desktop windows with title, PID, and process name."""
+    """List visible top-level desktop windows with title, PID, process name, and rect."""
     script = r"""
+Add-Type -MemberDefinition '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; } [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);' -Name Win32Rect -Namespace Elora -ErrorAction SilentlyContinue
 $items = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } |
   Sort-Object ProcessName | Select-Object -First 40 | ForEach-Object {
+    $r = New-Object Elora.Win32Rect+RECT
+    $ok = [Elora.Win32Rect]::GetWindowRect($_.MainWindowHandle, [ref]$r)
+    $min = [Elora.Win32Rect]::IsIconic($_.MainWindowHandle)
     @{
       pid = [int]$_.Id
       process = [string]$_.ProcessName
       title = [string]$_.MainWindowTitle
       hwnd = [string]$_.MainWindowHandle
+      x = if ($ok) { [int]$r.Left } else { 0 }
+      y = if ($ok) { [int]$r.Top } else { 0 }
+      w = if ($ok) { [int]($r.Right - $r.Left) } else { 0 }
+      h = if ($ok) { [int]($r.Bottom - $r.Top) } else { 0 }
+      minimized = [bool]$min
     }
   }
 @($items) | ConvertTo-Json -Depth 2 -Compress
@@ -540,13 +664,225 @@ $items = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWind
     except json.JSONDecodeError:
         return []
     raw = [data] if isinstance(data, dict) else (data if isinstance(data, list) else [])
-    return [
-        w
-        for w in raw
-        if isinstance(w, dict)
-        and str(w.get("title") or "").strip().lower() not in _NOISE_WINDOW_TITLES
-        and str(w.get("process") or "").strip().lower() not in _NOISE_WINDOW_PROCESSES
-    ]
+    out_wins: list[dict[str, Any]] = []
+    for w in raw:
+        if not isinstance(w, dict):
+            continue
+        title = str(w.get("title") or "").strip()
+        proc = str(w.get("process") or "").strip()
+        if title.lower() in _NOISE_WINDOW_TITLES or proc.lower() in _NOISE_WINDOW_PROCESSES:
+            continue
+        if _is_elora_browser_window(title, proc):
+            continue
+        out_wins.append({
+            "pid": int(w.get("pid") or 0),
+            "process": proc,
+            "title": title,
+            "hwnd": str(w.get("hwnd") or ""),
+            "x": int(w.get("x") or 0),
+            "y": int(w.get("y") or 0),
+            "w": int(w.get("w") or 0),
+            "h": int(w.get("h") or 0),
+            "minimized": bool(w.get("minimized", False)),
+        })
+    return out_wins
+
+
+def _resolve_hwnd(hwnd: int | str | None = None, pid: int | None = None, title_contains: str | None = None) -> tuple[int | None, dict[str, Any]]:
+    """Resolve a target window handle via explicit HWND, PID, or title substring."""
+    if hwnd is not None:
+        s = str(hwnd).strip()
+        if s.isdigit() and int(s) > 0:
+            val = int(s)
+            if sys.platform == "win32":
+                import ctypes
+                import ctypes.wintypes as wt
+
+                user32 = ctypes.windll.user32
+                user32.IsWindow.argtypes = [wt.HWND]
+                if not user32.IsWindow(wt.HWND(val)):
+                    return None, {"error_code": "window_not_found"}
+            return val, {"hwnd": str(val)}
+        return None, {"error_code": "invalid_hwnd"}
+    wins = list_windows_fast()
+    if pid is not None:
+        p_int = strict_int(pid)
+        if p_int is None or p_int <= 0:
+            return None, {"error_code": "invalid_pid"}
+        for w in wins:
+            if int(w.get("pid") or 0) == p_int and str(w.get("hwnd") or "").isdigit():
+                return int(w["hwnd"]), w
+        return None, {"error_code": "window_not_found"}
+    needle = str(title_contains or "").strip().lower()
+    if needle:
+        for w in wins:
+            if needle in str(w.get("title") or "").lower() and str(w.get("hwnd") or "").isdigit():
+                return int(w["hwnd"]), w
+        return None, {"error_code": "window_not_found"}
+    return None, {"error_code": "missing_target"}
+
+
+def _check_override_guard(abort_on_user_move: bool, expected_cursor: tuple[int, int] | None = None) -> dict[str, Any] | None:
+    if not abort_on_user_move or expected_cursor is None:
+        return None
+    chk = check_user_override(expected_cursor)
+    if chk.get("aborted"):
+        return {"ok": False, "error_code": chk.get("reason") or "user_override"}
+    return None
+
+
+def move_window(
+    *,
+    hwnd: int | str | None = None,
+    pid: int | None = None,
+    title_contains: str | None = None,
+    x: int | None = None,
+    y: int | None = None,
+    w: int | None = None,
+    h: int | None = None,
+    abort_on_user_move: bool = True,
+    expected_cursor: tuple[int, int] | None = None,
+    win32_ops: Any = None,
+) -> dict[str, Any]:
+    """Move and resize a window via Win32 SetWindowPos with bounds and override guards."""
+    if sys.platform != "win32" and win32_ops is None:
+        return {"ok": False, "error_code": "windows_only"}
+    xi, yi, wi, hi = strict_int(x), strict_int(y), strict_int(w), strict_int(h)
+    if xi is None or yi is None or wi is None or hi is None:
+        return {"ok": False, "error_code": "invalid_geometry"}
+    if wi < 120 or hi < 80 or wi > 8192 or hi > 8192:
+        return {"ok": False, "error_code": "invalid_geometry"}
+    ov = _check_override_guard(abort_on_user_move, expected_cursor)
+    if ov is not None:
+        _audit("desktop.move_window", False, error_code=ov["error_code"])
+        return ov
+    if win32_ops is not None:
+        res = win32_ops.move(hwnd=hwnd, pid=pid, title_contains=title_contains, x=xi, y=yi, w=wi, h=hi)
+        _audit("desktop.move_window", bool(res.get("ok")), hwnd=str(hwnd or ""), x=xi, y=yi, w=wi, h=hi)
+        return res
+    target_h, info = _resolve_hwnd(hwnd=hwnd, pid=pid, title_contains=title_contains)
+    if target_h is None:
+        _audit("desktop.move_window", False, title=title_contains, error_code=info.get("error_code"))
+        return {"ok": False, **info}
+    bl, bt, bw, bh = virtual_screen_bounds()
+    xi = max(bl - wi + 80, min(bl + bw - 80, xi))
+    yi = max(bt, min(bt + bh - 60, yi))
+    import ctypes
+    import ctypes.wintypes as wt
+
+    user32 = ctypes.windll.user32
+    SW_RESTORE = 9
+    SWP_NOZORDER = 0x0004
+    SWP_SHOWWINDOW = 0x0040
+    user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+    user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+    user32.ShowWindow(wt.HWND(target_h), SW_RESTORE)
+    ok = bool(user32.SetWindowPos(wt.HWND(target_h), wt.HWND(0), xi, yi, wi, hi, SWP_NOZORDER | SWP_SHOWWINDOW))
+    _audit("desktop.move_window", ok, hwnd=str(target_h), title=info.get("title"), x=xi, y=yi, w=wi, h=hi)
+    if not ok:
+        return {"ok": False, "error_code": "move_failed", "hwnd": str(target_h)}
+    return {"ok": True, "hwnd": str(target_h), "x": xi, "y": yi, "w": wi, "h": hi}
+
+
+_SNAP_SLOTS = frozenset({"left", "right", "top", "bottom", "max", "min", "restore"})
+
+
+def snap_window(
+    slot: str,
+    *,
+    hwnd: int | str | None = None,
+    pid: int | None = None,
+    title_contains: str | None = None,
+    abort_on_user_move: bool = True,
+    expected_cursor: tuple[int, int] | None = None,
+    win32_ops: Any = None,
+) -> dict[str, Any]:
+    """Snap a window to left/right/top/bottom/max/min/restore using monitor work area."""
+    clean_slot = str(slot or "").strip().lower()
+    if clean_slot not in _SNAP_SLOTS:
+        return {"ok": False, "error_code": "invalid_slot"}
+    if sys.platform != "win32" and win32_ops is None:
+        return {"ok": False, "error_code": "windows_only"}
+    ov = _check_override_guard(abort_on_user_move, expected_cursor)
+    if ov is not None:
+        _audit("desktop.snap_window", False, slot=clean_slot, error_code=ov["error_code"])
+        return ov
+    if win32_ops is not None:
+        res = win32_ops.snap(slot=clean_slot, hwnd=hwnd, pid=pid, title_contains=title_contains)
+        _audit("desktop.snap_window", bool(res.get("ok")), slot=clean_slot, hwnd=str(hwnd or ""))
+        return res
+    target_h, info = _resolve_hwnd(hwnd=hwnd, pid=pid, title_contains=title_contains)
+    if target_h is None:
+        _audit("desktop.snap_window", False, slot=clean_slot, title=title_contains, error_code=info.get("error_code"))
+        return {"ok": False, **info}
+
+    import ctypes
+    import ctypes.wintypes as wt
+
+    user32 = ctypes.windll.user32
+    user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+    if clean_slot == "max":
+        user32.ShowWindow(wt.HWND(target_h), 3)  # SW_MAXIMIZE
+        _audit("desktop.snap_window", True, hwnd=str(target_h), slot=clean_slot)
+        return {"ok": True, "hwnd": str(target_h), "slot": clean_slot}
+    if clean_slot == "min":
+        user32.ShowWindow(wt.HWND(target_h), 6)  # SW_MINIMIZE
+        _audit("desktop.snap_window", True, hwnd=str(target_h), slot=clean_slot)
+        return {"ok": True, "hwnd": str(target_h), "slot": clean_slot}
+    if clean_slot == "restore":
+        user32.ShowWindow(wt.HWND(target_h), 9)  # SW_RESTORE
+        _audit("desktop.snap_window", True, hwnd=str(target_h), slot=clean_slot)
+        return {"ok": True, "hwnd": str(target_h), "slot": clean_slot}
+
+    wl, wt_y, ww, wh = work_area_bounds()
+    hw, hh = max(120, ww // 2), max(80, wh // 2)
+    rects = {
+        "left": (wl, wt_y, hw, wh),
+        "right": (wl + hw, wt_y, ww - hw, wh),
+        "top": (wl, wt_y, ww, hh),
+        "bottom": (wl, wt_y + hh, ww, wh - hh),
+    }
+    rx, ry, rw, rh = rects[clean_slot]
+    res = move_window(hwnd=target_h, x=rx, y=ry, w=rw, h=rh, abort_on_user_move=False)
+    _audit("desktop.snap_window", bool(res.get("ok")), hwnd=str(target_h), slot=clean_slot, x=rx, y=ry, w=rw, h=rh)
+    return {**res, "slot": clean_slot}
+
+
+def close_window(
+    *,
+    hwnd: int | str | None = None,
+    pid: int | None = None,
+    title_contains: str | None = None,
+    abort_on_user_move: bool = True,
+    expected_cursor: tuple[int, int] | None = None,
+    win32_ops: Any = None,
+) -> dict[str, Any]:
+    """Request graceful close via WM_CLOSE only (never force-kills processes)."""
+    if sys.platform != "win32" and win32_ops is None:
+        return {"ok": False, "error_code": "windows_only"}
+    ov = _check_override_guard(abort_on_user_move, expected_cursor)
+    if ov is not None:
+        _audit("desktop.close_window", False, error_code=ov["error_code"])
+        return ov
+    if win32_ops is not None:
+        res = win32_ops.close(hwnd=hwnd, pid=pid, title_contains=title_contains)
+        _audit("desktop.close_window", bool(res.get("ok")), hwnd=str(hwnd or ""), method="WM_CLOSE")
+        return res
+    target_h, info = _resolve_hwnd(hwnd=hwnd, pid=pid, title_contains=title_contains)
+    if target_h is None:
+        _audit("desktop.close_window", False, title=title_contains, error_code=info.get("error_code"))
+        return {"ok": False, **info}
+    import ctypes
+    import ctypes.wintypes as wt
+
+    WM_CLOSE = 0x0010
+    user32 = ctypes.windll.user32
+    user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+    ok = bool(user32.PostMessageW(wt.HWND(target_h), WM_CLOSE, 0, 0))
+    _audit("desktop.close_window", ok, hwnd=str(target_h), title=info.get("title"), method="WM_CLOSE")
+    if not ok:
+        return {"ok": False, "error_code": "close_failed", "hwnd": str(target_h)}
+    return {"ok": True, "hwnd": str(target_h), "method": "WM_CLOSE"}
 
 
 def capture_screen(out_path: Path) -> dict[str, Any]:

@@ -603,5 +603,72 @@ def build_default_registry() -> HandRegistry:
                     },
                 },
             ),
+            ToolSpec(
+                capability="desktop.move_window",
+                group="desktop",
+                risk="medium",
+                module_path="elora.hands.desktop_hands",
+                func_name="move_window",
+                schema={
+                    "name": "desktop.move_window",
+                    "description": "Move and resize an open desktop window via Win32 SetWindowPos (gated by owner authority + Armed + mouse-move override).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "hwnd": {"type": "string"},
+                            "pid": {"type": "integer"},
+                            "title": {"type": "string"},
+                            "x": {"type": "integer"},
+                            "y": {"type": "integer"},
+                            "w": {"type": "integer"},
+                            "h": {"type": "integer"},
+                        },
+                        "required": ["x", "y", "w", "h"],
+                        "additionalProperties": False,
+                    },
+                },
+            ),
+            ToolSpec(
+                capability="desktop.snap_window",
+                group="desktop",
+                risk="medium",
+                module_path="elora.hands.desktop_hands",
+                func_name="snap_window",
+                schema={
+                    "name": "desktop.snap_window",
+                    "description": "Snap an open window to left, right, top, bottom, max, min, or restore.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "hwnd": {"type": "string"},
+                            "pid": {"type": "integer"},
+                            "title": {"type": "string"},
+                            "slot": {"type": "string", "enum": ["left", "right", "top", "bottom", "max", "min", "restore"]},
+                        },
+                        "required": ["slot"],
+                        "additionalProperties": False,
+                    },
+                },
+            ),
+            ToolSpec(
+                capability="desktop.close_window",
+                group="desktop",
+                risk="high",
+                module_path="elora.hands.desktop_hands",
+                func_name="close_window",
+                schema={
+                    "name": "desktop.close_window",
+                    "description": "Gracefully close an open window using WM_CLOSE only (never force-kills).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "hwnd": {"type": "string"},
+                            "pid": {"type": "integer"},
+                            "title": {"type": "string"},
+                        },
+                        "additionalProperties": False,
+                    },
+                },
+            ),
         ]
     )

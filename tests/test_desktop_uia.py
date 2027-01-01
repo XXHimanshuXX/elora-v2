@@ -376,7 +376,10 @@ class DesktopOverrideAndAuditTests(unittest.TestCase):
         caps = reg.capabilities_for(reg.all_groups())
         self.assertIn("desktop.ui_tree", caps)
         self.assertIn("desktop.click_element", caps)
-        self.assertEqual(len(caps), 22)
+        self.assertIn("desktop.move_window", caps)
+        self.assertIn("desktop.snap_window", caps)
+        self.assertIn("desktop.close_window", caps)
+        self.assertEqual(len(caps), 25)
 
         schemas = {s["function"]["name"]: s["function"] for s in reg.schemas_for(["desktop"])}
         click_el_props = schemas["desktop.click_element"]["parameters"]["properties"]
