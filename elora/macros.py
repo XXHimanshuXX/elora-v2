@@ -347,7 +347,19 @@ class MacroEngine:
             res = self.registry.execute(step["tool"], step["args"], policy) or {}
             st_ms = max(0, int((time.monotonic() - st_t0) * 1000))
             ok = bool(res.get("ok", False))
-            rec = {"index": idx, "tool": step["tool"], "ok": ok, "duration_ms": st_ms, "error": str(res.get("error_code") or "")}
+            err = ""
+            if not ok:
+                err = (
+                    str(
+                        res.get("error_code")
+                        or res.get("error")
+                        or res.get("reason")
+                        or res.get("status")
+                        or "step_failed"
+                    ).strip()
+                    or "step_failed"
+                )
+            rec = {"index": idx, "tool": step["tool"], "ok": ok, "duration_ms": st_ms, "error": err}
             completed.append(rec)
             self._publish("execute", "success" if ok else "error", {"macro": macro["name"], **rec})
             if not ok and step["on_error"] == "abort":

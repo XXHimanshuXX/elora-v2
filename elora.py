@@ -1153,10 +1153,12 @@ def _cmd_macro(args: argparse.Namespace) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get("ok") else 1
     # run
+    from elora.authority import apply_to_policy
     from elora.config import load_policy
 
-    policy = load_policy(ROOT / "config" / "policy.json")
-    owner = load_authority(ROOT / "state" / "authority.json")
+    auth_path = ROOT / "state" / "authority.json"
+    policy = apply_to_policy(load_policy(ROOT / "config" / "policy.json"), auth_path)
+    owner = load_authority(auth_path)
     res = eng.run(
         args.macro_name,
         _parse_kv_params(args.param),

@@ -134,6 +134,41 @@ class MacroTests(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertEqual(res["error_code"], "macro_not_approved")
 
+    def test_failing_step_always_populates_non_empty_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            md = Path(td) / "config" / "macros"
+            md.mkdir(parents=True, exist_ok=True)
+            (md / "err_test.json").write_text(json.dumps({
+                "name": "err_test", "approved": True, "triggers": [],
+                "steps": [
+                    {"tool": "system.observe", "args": {"name": "ram"}, "on_error": "continue"},
+                    {"tool": "desktop.windows", "args": {}, "on_error": "continue"},
+                ],
+            }), encoding="utf-8")
+
+            def fake_exec(tool, args):
+                if tool == "system.observe":
+                    return {"ok": False, "status": "deny", "error": "Desktop hands require owner full authority"}
+                return {"ok": False}
+
+            reg = _FakeRegistry(on_exec=fake_exec)
+            eng = MacroEngine(Path(td), registry=reg, macros_dir=md, state_dir=Path(td) / "state")
+            out = eng.run("err_test", policy=None, owner_granted=False, desktop_armed=False)
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["completed_steps"][0]["error"], "Desktop hands require owner full authority")
+            self.assertEqual(out["completed_steps"][1]["error"], "step_failed")
+            self.assertTrue(all(s["error"] for s in out["completed_steps"]))
+
+    def test_check_vitals_macro_succeeds_cleanly(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        reg = _FakeRegistry(on_exec=lambda tool, args: {"ok": True, "tool": tool})
+        eng = MacroEngine(repo_root, registry=reg)
+        out = eng.run("check_vitals", policy=None, owner_granted=True, desktop_armed=False)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["zero_token"])
+        self.assertEqual([s["tool"] for s in out["completed_steps"]], ["system.observe", "desktop.windows"])
+        self.assertTrue(all(s["ok"] for s in out["completed_steps"]))
+
 
 if __name__ == "__main__":
     unittest.main()
